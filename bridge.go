@@ -134,6 +134,7 @@ func ParseEpisodesAsync(raw string) {
 // SelectEpisodeAsync 选中一集。直链直接用；剧集页则抓该页提取视频源（优先 m3u8）
 // 再回投。epTitle 展示在舞台，idx 用于上一集/下一集定位。
 func SelectEpisodeAsync(ep sniffer.Episode, idx int) {
+	CloseStreamProxy() // 切集：释放上一集的多段缓冲
 	_ = signal.Safe(func() {
 		currentEp(idx)
 		epTitle(ep.Title)
@@ -241,6 +242,39 @@ func DemoEntries() []sniffer.Entry {
 	return []sniffer.Entry{
 		{URL: "https://cdn.example.com/videos/sample.mp4", Format: "mp4", Source: "video", Label: "sample.mp4"},
 		{URL: "https://cdn.example.com/live/index.m3u8", Format: "m3u8", Source: "source", Label: "index.m3u8"},
+	}
+}
+
+// ---- 本地多段缓冲代理（播放走它，实现边下边播）----
+
+var activeProxy *StreamProxy
+
+// StartStreamProxy 为直链建立本地多段缓冲代理，返回给 <video src> 的 URL。
+// 只对单文件直链（mp4/webm/mov）有意义；m3u8 是分片清单，走 HLS 合并链路。
+// 建立失败返回空串，由调用方回退远端直连，保证不因缓冲能力缺失而播不了。
+func StartStreamProxy(raw string, threads int) string {
+	CloseStreamProxy()
+	if raw == "" {
+		return ""
+	}
+	buf, err := NewRangeBuffer(raw, threads, WithChunkSize(1<<20), WithLookahead(8))
+	if err != nil {
+		return ""
+	}
+	px, err := NewStreamProxy(buf)
+	if err != nil {
+		buf.Close()
+		return ""
+	}
+	activeProxy = px
+	return px.URL()
+}
+
+// CloseStreamProxy 关闭当前代理（切集/换源时调用），释放缓冲与连接。
+func CloseStreamProxy() {
+	if activeProxy != nil {
+		activeProxy.Close()
+		activeProxy = nil
 	}
 }
 

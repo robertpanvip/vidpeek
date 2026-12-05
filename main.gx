@@ -92,7 +92,8 @@ func pick(e sniffer.Entry) {
     dlState = "idle"
     dlPercent = 0
     dlErr = ""
-    // 选中即自动快取到后台，播放走远端源；快取完成后本地接管。
+    CloseStreamProxy()
+    // 选中即自动快取到后台，播放走本地多段缓冲代理；快取完成后本地文件接管。
     doCache()
 }
 
@@ -113,6 +114,8 @@ func applyFetch(p FetchProgress, dest string) {
         dlSpeed = ""
         dlBytes = "本地就绪"
         if !playing {
+            // 本地文件全量就绪，关闭多段缓冲代理并改用本地文件播放。
+            CloseStreamProxy()
             videoSrc = dest
         }
         return
@@ -169,8 +172,14 @@ func doPlay() {
         return
     }
     if videoSrc == "" {
-        // 未就绪时先用远端源起播，不阻塞用户。
-        videoSrc = selectedURL
+        // 直链：走本地多段缓冲代理，边下边播 + 多线程预取 + 可 seek。
+        // m3u8 不是单文件 Range 源，交给 HLS 链路合并后播放。
+        if cacheKind == "m3u8" {
+            videoSrc = selectedURL
+        } else {
+            let proxied = StartStreamProxy(selectedURL, threads)
+            videoSrc = PickStr(proxied == "", selectedURL, proxied)
+        }
     }
     playing = true
     VideoPlay()

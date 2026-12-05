@@ -2,28 +2,36 @@
 
 用 **GoX 语言（GX）** 写的桌面播放器：在浏览器里看到播放很卡的网页，把网页地址粘贴进来，
 解析出页面里的 `<video>` / 视频直链，**在影院式播放器里本地流畅观看**。核心是播放；
-多线程快取（HTTP Range 分块 + 断点续传）是让播放更稳的幕后手段。界面按 Apple Design Skill
-（macOS utility / 2025+ HIG）设计。
+多线程快取（HTTP Range 分块 + 断点续传）与**本地多段缓冲代理**是让播放更稳的幕后手段。
+界面按 Apple Design Skill（macOS utility / 2025+ HIG）设计。
 
 ![preview](preview.png)
 
 ## 它解决什么
 
 网页里的视频常因为站点限速、广告脚本、编码适配而卡顿。VidPeek 把「找源 → 播放」搬到本地：
-选中片源即可用远端源起播（不阻塞），同时 8/16 线程在后台快取到本地，完成后自动切成本地文件，
-绕开网页解码开销。界面以影院舞台为唯一主角——26pt 片名、渐变氛围底、受光玻璃控制条。
+选中片源点播放后，直链会走一个**本地多段缓冲代理**——`RangeBuffer` 用 N 个线程并行 HTTP Range
+预取远端数据的多个分段，维护一个从播放位置向前看的预取窗口，本地代理再把这些字节喂给 ffmpeg。
+播放器读的是本地 `127.0.0.1` 地址，因此能边下边播、多线程预取、拖动进度条即时 seek，绕开网页
+解码开销与单连接限速。同时后台 8/16 线程把整文件快取到本地，完成后自动切成本地文件（此后不再
+占用缓冲）。界面以影院舞台为唯一主角——26pt 片名、渐变氛围底、受光玻璃控制条。
 
 ## 架构
 
 ```
 main.gx          GX 源码：Apple Design 影院界面 + signal 状态（舞台 / 片源栏 / 剧集网格）
-bridge.go        手写 Go：Rust 后端装配、sniffer/下载引擎桥、剧集切换、离屏截图
+bridge.go        手写 Go：Rust 后端装配、sniffer/下载引擎桥、多段缓冲代理桥、剧集切换、离屏截图
+streambuffer.go  多段缓冲核心：N 线程 HTTP Range 并行预取 + 预取窗口 + seek + 无 Range 降级
+streamproxy.go   本地边下边播代理：127.0.0.1 随机端口，完整 Range/206/416/HEAD 语义喂给 ffmpeg
 sniffer/         纯 Go：HTML 视频直链提取 + 剧集列表解析（episode.go）+ HLS 解析（hls.go）
                   + 浏览器兜底：Windows 用系统 WebView2（browser_windows.go），其它平台用 rod 无头 Chrome（browser_other.go）
 hlsfetch.go      HLS 并发下载分片 + AES-128 解密 + ffmpeg 合并为 mp4
 e2e_test.go      端到端：解析 → 8 线程下载 → 字节校验
 hlsfetch_test.go 端到端：明文/加密 HLS 合并 → ffprobe 校验
 episode_e2e_test.go 端到端：剧集索引 → 切集 → 抓该集视频源
+streambuffer_test.go 单元测试：多段并行预取、seek、EOF、无 Range 降级、块规划
+streamproxy_test.go  端到端：代理 Range/206/416/HEAD 语义
+streamproxy_e2e_test.go 端到端：真实视频经多段代理被 ffprobe 探测 + ffmpeg 解码出帧
 design.md        Apple Design 设计规格（token / 状态 / 文案 / 无障碍）
 ```
 
@@ -50,8 +58,10 @@ bash build.sh          # gox build main.gx → main.go，再 go build → ./vidp
 
 1. 从浏览器复制网页地址，粘到右侧输入框，点「解析」；也可直接粘贴 `.mp4` / `.m3u8` 直链。
 2. 在「可用视频」里点选一路 —— 选中即开始后台快取，并在左侧影院舞台显示片名。
-3. 点舞台底部控制条的播放键即可观看；远端源立即可播，不必等快取完成。
-4. 快取完成后若未在播放会自动切成本地文件；线程数（4/8/16）在右侧栏底部调整，可取消快取。
+3. 点舞台底部控制条的播放键即可观看：直链走本地多段缓冲代理，边下边播、多线程预取，
+   拖动进度条即时 seek；m3u8 则先由 HLS 链路合并再播。
+4. 快取完成后若未在播放会自动切成本地文件并释放缓冲代理；线程数（4/8/16）同时决定预取并发数，
+   在右侧栏底部调整，可取消快取。
 
 **剧集（上一集/下一集）**：解析视频站页面时，会自动提取「第N集 / EP N / 第N话」链接组成剧集列表。
 点右侧「剧集」网格的集数，或舞台控制条的「上一集 / 下一集」即可切换。若某集链接是剧集页而非
