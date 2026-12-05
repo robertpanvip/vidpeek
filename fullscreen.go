@@ -12,6 +12,14 @@ import (
 	"github.com/robertpanvip/gox-core/platform"
 )
 
+// 主流全屏图标：四角对角箭头（Material/Lucide maximize/minimize 风格），
+// 四个象限各一条 path。进入时箭头向外，退出时箭头向内。
+// 用 currentColor，由 widgets.Icon 注入主题色。
+const (
+	svgFullscreenEnter = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 8 L3 3 M3 8 V3 H8"/><path d="M16 8 L21 3 M21 8 V3 H16"/><path d="M16 16 L21 21 M21 16 V21 H16"/><path d="M8 16 L3 21 M3 16 V21 H8"/></svg>`
+	svgFullscreenExit  = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3 L8 8 M8 3 V8 H3"/><path d="M21 3 L16 8 M16 3 V8 H21"/><path d="M21 21 L16 16 M16 21 V16 H21"/><path d="M3 21 L8 16 M8 21 V16 H3"/></svg>`
+)
+
 // fullscreenState 是 GX 侧唯一可信的全屏状态源（UI 图标据此切换）。
 // 真实窗口可能由用户按 F11/ESC 触发系统级全屏，届时由事件回调同步此值。
 var fullscreenState = false

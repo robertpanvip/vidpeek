@@ -100,3 +100,43 @@ func abs(x float64) float64 {
 	}
 	return x
 }
+
+// TestFullscreenIconsAreMainstream 验证全屏图标是主流的「四角对角箭头」，
+// 而非旧的上下双箭头（expand-all/collapse-all）。四角箭头各占一个象限：
+// 进入全屏四角向外，退出全屏四角向内。
+func TestFullscreenIconsAreMainstream(t *testing.T) {
+	for name, svg := range map[string]string{
+		"enter": svgFullscreenEnter,
+		"exit":  svgFullscreenExit,
+	} {
+		if svg == "" {
+			t.Fatalf("%s 图标 SVG 为空", name)
+		}
+		// 四角箭头应有 4 条 path（左上/右上/左下/右下）。
+		paths := countOccurrences(svg, "<path")
+		if paths < 4 {
+			t.Fatalf("%s 图标只有 %d 条 path，主流四角箭头应为 4 条: %s", name, paths, svg)
+		}
+		if !contains(svg, "currentColor") {
+			t.Fatalf("%s 图标未用 currentColor，无法注入主题色", name)
+		}
+	}
+	// 不能是旧的上下双箭头图标。
+	if contains(svgFullscreenEnter, "expand-all") || countOccurrences(svgFullscreenEnter, "<path") < 4 {
+		t.Fatal("进入全屏图标仍是旧的上下双箭头")
+	}
+}
+
+func countOccurrences(s, sub string) int {
+	n := 0
+	for i := 0; i+len(sub) <= len(s); i++ {
+		if s[i:i+len(sub)] == sub {
+			n++
+		}
+	}
+	return n
+}
+
+func contains(s, sub string) bool {
+	return len(sub) > 0 && countOccurrences(s, sub) > 0
+}

@@ -437,9 +437,20 @@ func Ico(name, size, color string) *scene.Instance {
 func IcoPlay() *scene.Instance  { return Ico("play", "16", "#f5f5f7") }
 func IcoPause() *scene.Instance { return Ico("pause", "16", "#f5f5f7") }
 
-// IcoFullscreen / IcoExitFullscreen 是静态图标实例，供全屏按钮按状态择一渲染。
-func IcoFullscreen() *scene.Instance     { return Ico("expand-all", "15", "#f5f5f7") }
-func IcoExitFullscreen() *scene.Instance { return Ico("collapse-all", "15", "#f5f5f7") }
+// IcoSVG 从原始 SVG 文本构造矢量图标（用于内置图标集没有的主流图标）。
+// widgets.Icon 的 src 分支会把 currentColor 替换为 color。
+func IcoSVG(svg, size, color string) *scene.Instance {
+	return widgets.Icon(scene.Props{
+		"src":   svg,
+		"size":  size,
+		"color": color,
+	})
+}
+
+// IcoFullscreen / IcoExitFullscreen 是主流「四角对角箭头」全屏图标的静态实例，
+// 供全屏按钮按状态择一渲染（进入=箭头向外，退出=箭头向内）。
+func IcoFullscreen() *scene.Instance     { return IcoSVG(svgFullscreenEnter, "15", "#f5f5f7") }
+func IcoExitFullscreen() *scene.Instance { return IcoSVG(svgFullscreenExit, "15", "#f5f5f7") }
 
 // VideoRate 通过 ref 设置倍速。
 func VideoRate(r float64) {
