@@ -295,7 +295,13 @@ func Stage(props scene.Props) *scene.Instance {
         // 2) 画面区（flex:1，撑满中部）
         <div flex="1" width="100%" flex-direction="column" align-items="center" justify-content="center" gap="14">
             if videoSrc != "" {
-                <video ref={BindVideo} src={videoSrc} playing={playing} autoplay="true" width={fmt.sprint(videoW)} height={fmt.sprint(videoH)} object-fit="contain" bg="#000000"/>
+                <div width={fmt.sprint(videoW)} height={fmt.sprint(videoH)} position="relative" bg="#000000" overflow="hidden">
+                    <video ref={BindVideo} src={videoSrc} playing={playing} autoplay="true" width={fmt.sprint(videoW)} height={fmt.sprint(videoH)} object-fit="contain" bg="#000000"/>
+                    <div position="absolute" left="0" top="0" width="100%" padding="16 18 30" bg="linear-gradient(180deg, #000000b8 0%, #00000066 55%, #00000000 100%)" flex-direction="column" gap="4" pointer-events="none">
+                        <span color="#ffffff" font-size="19" weight="bold" letter-spacing="-0.3" overflow="hidden" white-space="nowrap">{VideoOverlayTitle(epTitle, selectedLabel)}</span>
+                        <span color="#ffffffcc" font-size="12" overflow="hidden" white-space="nowrap">{VideoOverlaySubtitle(currentEp, len(episodes), selectedFmt)}</span>
+                    </div>
+                </div>
             }
             if videoSrc == "" {
                 <div bg="#ffffff0f" border={C_GLASS_EDGE} border-width="1" width="76" height="76" border-radius="999" flex-direction="column" align-items="center" justify-content="center" box-shadow="0 10px 34px 2px rgba(0,0,0,0.4)">

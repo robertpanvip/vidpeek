@@ -140,3 +140,38 @@ func countOccurrences(s, sub string) int {
 func contains(s, sub string) bool {
 	return len(sub) > 0 && countOccurrences(s, sub) > 0
 }
+
+// TestVideoOverlayText 验证画面浮层标题/副标题的格式化：
+// 标题优先剧集标题，其次片源标签；副标题显示第几集/共几集与格式。
+func TestVideoOverlayText(t *testing.T) {
+	cases := []struct {
+		epTitle, label string
+		wantTitle      string
+	}{
+		{"第3集", "某片源", "第3集"},
+		{"", "某片源", "某片源"},
+		{"第7话", "", "第7话"},
+		{"", "", ""},
+	}
+	for _, c := range cases {
+		if got := VideoOverlayTitle(c.epTitle, c.label); got != c.wantTitle {
+			t.Fatalf("VideoOverlayTitle(%q,%q)=%q, want %q", c.epTitle, c.label, got, c.wantTitle)
+		}
+	}
+
+	subs := []struct {
+		cur, total int
+		fmt        string
+		want       string
+	}{
+		{2, 10, "MP4", "第 3 / 10 集 · MP4"},
+		{0, 8, "M3U8", "第 1 / 8 集 · M3U8"},
+		{0, 0, "MP4", "MP4"},
+		{0, 1, "", "第 1 / 1 集"},
+	}
+	for _, c := range subs {
+		if got := VideoOverlaySubtitle(c.cur, c.total, c.fmt); got != c.want {
+			t.Fatalf("VideoOverlaySubtitle(%d,%d,%q)=%q, want %q", c.cur, c.total, c.fmt, got, c.want)
+		}
+	}
+}

@@ -212,6 +212,33 @@ func PlayPercent(cur, dur, cache float64) int {
 }
 
 // FmtTime 把秒数格式化为 mm:ss（超 1 小时用 h:mm:ss），供控制条时间显示。
+// VideoOverlayTitle 画面浮层主标题：优先剧集标题，其次片源标签。
+func VideoOverlayTitle(epTitle, label string) string {
+	if epTitle != "" {
+		return epTitle
+	}
+	return label
+}
+
+// VideoOverlaySubtitle 画面浮层副标题：有剧集时显示「第 N / M 集」，再拼格式。
+func VideoOverlaySubtitle(cur, total int, format string) string {
+	sub := ""
+	if total > 0 {
+		n := cur + 1
+		if n < 1 {
+			n = 1
+		}
+		sub = fmt.Sprintf("第 %d / %d 集", n, total)
+	}
+	if format == "" {
+		return sub
+	}
+	if sub == "" {
+		return format
+	}
+	return sub + " · " + format
+}
+
 func FmtTime(sec float64) string {
 	if sec < 0 { sec = 0 }
 	s := int(sec)
