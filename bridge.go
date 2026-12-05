@@ -243,6 +243,28 @@ func OffscreenMode() bool { return os.Getenv("GX_OFFSCREEN") != "" }
 
 // ---- 强类型 widget 构造（GX JSX 无法识别外部 Go 包的 struct props，改在 Go 侧构造）----
 
+// Ico 构造内置矢量图标（play/pause/bolt/link/waveform…），替代廉价的字符符号。
+// widgets.Icon 用 scene.Get[string] 读静态字符串 props，不能传 signal（会被断言成零值）。
+func Ico(name, size, color string) *scene.Instance {
+	return widgets.Icon(scene.Props{
+		"name":  name,
+		"size":  size,
+		"color": color,
+	})
+}
+
+// IcoPlay / IcoPause 是静态图标实例，供 GX 在播放状态分支里择一渲染
+// （图标名在构建期就要确定，不能用信号动态切换）。
+func IcoPlay() *scene.Instance  { return Ico("play", "16", "#f5f5f7") }
+func IcoPause() *scene.Instance { return Ico("pause", "16", "#f5f5f7") }
+
+// VideoRate 通过 ref 设置倍速。
+func VideoRate(r float64) {
+	if vidHandle != nil {
+		vidHandle.SetPlaybackRate(r)
+	}
+}
+
 // Btn 构造预制按钮。variant: primary/secondary/ghost/danger。
 func Btn(label, variant string, onClick func()) *scene.Instance {
 	return widgets.Button(widgets.ButtonProps{
@@ -294,7 +316,7 @@ func Launch(build func() any) {
 
 	handle := app.Use(rb.NewBackend())
 	appWin, err := handle.Render(build, app.WindowConfig{
-		Title: "视频快取 · VidPeek", Width: 960, Height: 640,
+		Title: "VidPeek · 网页视频本地影院", Width: 1180, Height: 780,
 	})
 	if err != nil {
 		panic(err)
@@ -368,11 +390,11 @@ func runOffscreen(build func() any, outDir string) error {
 		return err
 	}
 	bp := &probe.AppBlueprint{
-		Name: "vidpeek", Title: "视频快取 · VidPeek",
-		Width: 960, Height: 640, Kind: "gx", Build: build,
+		Name: "vidpeek", Title: "VidPeek · 网页视频本地影院",
+		Width: 1180, Height: 780, Kind: "gx", Build: build,
 	}
 	cfg := probe.OffscreenConfig{
-		Mode: probe.RenderModeGPUOffscreen, Width: 960, Height: 640,
+		Mode: probe.RenderModeGPUOffscreen, Width: 1180, Height: 780,
 		App: "vidpeek",
 		Determinism: probe.DeterminismConfig{FixedClockUnixNano: 1700000000000000000, DPR: 1},
 	}
