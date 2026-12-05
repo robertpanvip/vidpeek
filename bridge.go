@@ -199,6 +199,30 @@ func PickStr(cond bool, a, b string) string {
 	return b
 }
 
+// PlayPercent 返回进度条百分比：有真实播放进度时用它，否则回退快取进度。
+func PlayPercent(cur, dur, cache float64) int {
+	if dur > 0 {
+		p := int(cur / dur * 100)
+		if p < 0 { p = 0 }
+		if p > 100 { p = 100 }
+		return p
+	}
+	return int(cache)
+}
+
+// FmtTime 把秒数格式化为 mm:ss（超 1 小时用 h:mm:ss），供控制条时间显示。
+func FmtTime(sec float64) string {
+	if sec < 0 { sec = 0 }
+	s := int(sec)
+	h := s / 3600
+	m := (s % 3600) / 60
+	ss := s % 60
+	if h > 0 {
+		return fmt.Sprintf("%d:%02d:%02d", h, m, ss)
+	}
+	return fmt.Sprintf("%02d:%02d", m, ss)
+}
+
 // DemoEpisodes 离屏截图用的示例剧集（展示上一集/下一集与剧集网格）。
 func DemoEpisodes() []sniffer.Episode {
 	titles := []string{"第1集", "第2集", "第3集", "第4集", "第5集", "第6集", "第7集", "第8集", "第9集", "第10集"}
@@ -469,7 +493,72 @@ func Launch(build func() any) {
 			}
 		}
 	})
+	// 播放进度轮询：后端解码器每帧推进 currentTime，这里定时读权威状态回投到
+	// GX signal，驱动进度条与时间显示。VideoHandle.State 的 caps 句柄在 GX ref
+	// 绑定路径下拿不到注入能力，故直接走 window.VideoState(nodeID)。
+	startVideoProgressLoop(appWin, win)
+
+	// 演示自动播放：GX_DEMO_VIDEO 指定本地样片时自动起播（真实窗口录屏用）。
+	if demoVideo := os.Getenv("GX_DEMO_VIDEO"); demoVideo != "" {
+		go func() {
+			time.Sleep(1200 * time.Millisecond)
+			_ = signal.Safe(func() {
+				videoSrc(demoVideo)
+				playing(true)
+			})
+			time.Sleep(600 * time.Millisecond)
+			if vidHandle != nil {
+				vidHandle.Play()
+			}
+		}()
+	}
 	handle.Run()
+}
+
+// startVideoProgressLoop 常驻轮询 video 节点的实时播放状态，回投 playTime/playDuration。
+// video 节点是运行时按 videoSrc 条件创建的，故每次循环都重新查找其 NodeID。
+func startVideoProgressLoop(a *app.App, win *rb.Window) {
+	go func() {
+		ticker := time.NewTicker(200 * time.Millisecond)
+		defer ticker.Stop()
+		for range ticker.C {
+			if a == nil || a.Instance() == nil || win == nil {
+				continue
+			}
+			id := findVideoNodeID(a.Instance().Root())
+			if id == scene.NoNode {
+				_ = signal.Safe(func() {
+					playTime(0)
+					playDuration(0)
+				})
+				continue
+			}
+			st, ok := win.VideoState(id)
+			if !ok {
+				continue
+			}
+			_ = signal.Safe(func() {
+				playTime(st.CurrentTime)
+				playDuration(st.Duration)
+			})
+		}
+	}()
+}
+
+// findVideoNodeID 在场景树中查找 kind=video 的节点 ID。
+func findVideoNodeID(n *scene.Node) scene.NodeID {
+	if n == nil {
+		return scene.NoNode
+	}
+	if strings.EqualFold(n.Kind, "video") && n.ID != scene.NoNode {
+		return n.ID
+	}
+	for _, c := range n.Children {
+		if id := findVideoNodeID(c); id != scene.NoNode {
+			return id
+		}
+	}
+	return scene.NoNode
 }
 
 func findNode(a *app.App, id string) *scene.Node {

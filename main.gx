@@ -30,6 +30,9 @@ sig videoSrc = ""
 sig videoPath = ""
 sig playing = false
 sig rate = 1.0
+// 真实播放进度（由后端解码器实时状态驱动）
+sig playTime = 0.0
+sig playDuration = 0.0
 // 剧集导航
 sig episodes = []sniffer.Episode{}
 sig currentEp = 0
@@ -270,7 +273,7 @@ func Stage(props scene.Props) *scene.Instance {
         // 2) 画面区（flex:1，撑满中部）
         <div flex="1" width="100%" flex-direction="column" align-items="center" justify-content="center" gap="14">
             if videoSrc != "" {
-                <video ref={BindVideo} src={videoSrc} width="100%" height="100%" object-fit="contain" bg="#000000"/>
+                <video ref={BindVideo} src={videoSrc} playing={playing} autoplay="true" width="700" height="560" object-fit="contain" bg="#000000"/>
             }
             if videoSrc == "" {
                 <div bg="#ffffff0f" border={C_GLASS_EDGE} border-width="1" width="76" height="76" border-radius="999" flex-direction="column" align-items="center" justify-content="center" box-shadow="0 10px 34px 2px rgba(0,0,0,0.4)">
@@ -284,7 +287,7 @@ func Stage(props scene.Props) *scene.Instance {
         // 3) 玻璃控制条
         <div padding="12 20 16" bg="#0b0b0dd9" border-top={C_GLASS_EDGE} border-top-width="1" flex-direction="column" gap="10" width="100%">
             <div bg="#ffffff24" height="4" border-radius="999" width="100%">
-                <div bg={C_ACCENT} height="4" border-radius="999" width={fmt.sprint(int(dlPercent), "%")}/>
+                <div bg={C_ACCENT} height="4" border-radius="999" width={fmt.sprint(PlayPercent(playTime, playDuration, dlPercent), "%")}/>
             </div>
             <div flex-direction="row" align-items="center" gap="12" width="100%">
                 <div gx-role="button" onClick={togglePlay} bg="#ffffff14" border={C_GLASS_EDGE} border-width="1" width="34" height="34" border-radius="999" flex-direction="column" align-items="center" justify-content="center">
@@ -309,6 +312,9 @@ func Stage(props scene.Props) *scene.Instance {
                 <div gx-role="button" onClick={cycleRate} bg="#ffffff14" border-radius="999" padding="4 9">
                     <span color={C_TEXT} font-size="11" weight="bold">{fmt.sprint(rate, "×")}</span>
                 </div>
+                if playDuration > 0 {
+                    <span color={C_TEXT2} font-size="11">{fmt.sprint(FmtTime(playTime), " / ", FmtTime(playDuration))}</span>
+                }
                 <div width="100%" flex-direction="row" align-items="center" justify-content="flex-end" gap="10">
                     <span color={C_TEXT2} font-size="11">{fmt.sprint(threads, " 线程")}</span>
                     {Ico("waveform", "16", C_TEXT2)}
