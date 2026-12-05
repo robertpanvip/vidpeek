@@ -1,0 +1,77 @@
+package main
+
+// fullscreen.go —— 全屏控制与视频舞台比例桥。
+//
+// GX（main.gx）通过大写 selector 调用：IsFullscreen / ToggleFullscreen /
+// StageVideoRect。真正的窗口全屏委托给 gox-core 的 platform.WindowCtl，
+// 其在 gox-backend 初始化时注入了 winit Borderless 全屏实现。
+// 没有注入后端（如纯 go test）时 SetFullscreen 返回 ErrUnsupported，
+// 这里安全降级：状态本机翻转，UI 仍可用，不 panic。
+
+import (
+	"github.com/robertpanvip/gox-core/platform"
+)
+
+// fullscreenState 是 GX 侧唯一可信的全屏状态源（UI 图标据此切换）。
+// 真实窗口可能由用户按 F11/ESC 触发系统级全屏，届时由事件回调同步此值。
+var fullscreenState = false
+
+// IsFullscreen 返回当前是否处于全屏。
+func IsFullscreen() bool { return fullscreenState }
+
+// setFullscreenState 仅翻转本机状态（供无窗口测试与事件回调用）。
+func setFullscreenState(on bool) { fullscreenState = on }
+
+// toggleFullscreenState 翻转并返回新状态。
+func toggleFullscreenState() bool {
+	fullscreenState = !fullscreenState
+	return fullscreenState
+}
+
+// ApplyFullscreen 请求后端把窗口切到/退出全屏，并同步状态。
+// 后端未就绪时忽略错误（状态仍翻转），保证 UI 不卡死。
+func ApplyFullscreen(on bool) {
+	_ = platform.WindowCtl.SetFullscreen(on)
+	fullscreenState = on
+}
+
+// ToggleFullscreen 切换全屏并返回新状态。GX 的 onClick 可直接绑定。
+func ToggleFullscreen() bool {
+	on := toggleFullscreenState()
+	_ = platform.WindowCtl.SetFullscreen(on)
+	return on
+}
+
+// StageVideoRect 给定舞台可用宽高，返回 16:9 contain 后的视频显示尺寸。
+// 用于让 <video> 在任意窗口/全屏尺寸下都保持主流比例、居中且不溢出。
+func StageVideoRect(stageW, stageH float64) (float64, float64) {
+	if stageW <= 0 || stageH <= 0 {
+		return 0, 0
+	}
+	const ar = 16.0 / 9.0
+	w := stageW
+	h := w / ar
+	if h > stageH {
+		h = stageH
+		w = h * ar
+	}
+	return w, h
+}
+
+// main.gx 的固定 chrome 尺寸：窗口尺寸扣除这些得到舞台画面区可用尺寸。
+// 横向：主体 padding 16*2 + gap 16 + 右栏 360 = 408
+// 纵向：工具栏 58 + 主体 padding 16*2 + 底部说明行约 20 + gap 12
+//       + 舞台顶部信息条约 74 + 控制条约 78 = 274
+const (
+	stageChromeW = 408
+	stageChromeH = 274
+)
+
+// StageVideoSize 由窗口逻辑尺寸算出 <video> 应使用的 16:9 像素尺寸，
+// 使其在任何窗口/全屏尺寸下都居中铺满舞台且不溢出。bridge 轮询窗口尺寸后回投 GX。
+func StageVideoSize(winW, winH int) (int, int) {
+	stageW := float64(winW - stageChromeW)
+	stageH := float64(winH - stageChromeH)
+	w, h := StageVideoRect(stageW, stageH)
+	return int(w + 0.5), int(h + 0.5)
+}

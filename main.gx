@@ -39,6 +39,14 @@ sig currentEp = 0
 sig epTitle = ""
 // 当前源格式（决定走普通下载还是 HLS 合并）
 sig cacheKind = "mp4"
+// 窗口逻辑尺寸（bridge 轮询真实窗口，全屏/缩放时驱动 video 自适应）
+sig winW = 1180
+sig winH = 780
+// video 的 16:9 实际显示像素尺寸（由 StageVideoSize(winW,winH) 算出）
+sig videoW = 772
+sig videoH = 434
+// 全屏状态（bridge 与 GX 共享，控制图标切换）
+sig fullscreen = false
 
 // ---- 配色 / 字号令牌（Apple 2025+ 深色语义）----
 const C_BG = "#0b0b0d"
@@ -204,6 +212,11 @@ func cycleRate() {
     VideoRate(rate)
 }
 
+// 全屏：委托 bridge 切窗口，并把权威状态回投到 GX signal（控制图标）。
+func toggleFullscreen() {
+    fullscreen = ToggleFullscreen()
+}
+
 func setThreads(n int) { threads = n }
 
 // ---- 小组件 ----
@@ -282,7 +295,7 @@ func Stage(props scene.Props) *scene.Instance {
         // 2) 画面区（flex:1，撑满中部）
         <div flex="1" width="100%" flex-direction="column" align-items="center" justify-content="center" gap="14">
             if videoSrc != "" {
-                <video ref={BindVideo} src={videoSrc} playing={playing} autoplay="true" width="700" height="560" object-fit="contain" bg="#000000"/>
+                <video ref={BindVideo} src={videoSrc} playing={playing} autoplay="true" width={fmt.sprint(videoW)} height={fmt.sprint(videoH)} object-fit="contain" bg="#000000"/>
             }
             if videoSrc == "" {
                 <div bg="#ffffff0f" border={C_GLASS_EDGE} border-width="1" width="76" height="76" border-radius="999" flex-direction="column" align-items="center" justify-content="center" box-shadow="0 10px 34px 2px rgba(0,0,0,0.4)">
@@ -327,6 +340,14 @@ func Stage(props scene.Props) *scene.Instance {
                 <div width="100%" flex-direction="row" align-items="center" justify-content="flex-end" gap="10">
                     <span color={C_TEXT2} font-size="11">{fmt.sprint(threads, " 线程")}</span>
                     {Ico("waveform", "16", C_TEXT2)}
+                    <div gx-role="button" onClick={toggleFullscreen} bg="#ffffff14" border={C_GLASS_EDGE} border-width="1" width="34" height="34" border-radius="999" flex-direction="column" align-items="center" justify-content="center" title={PickStr(fullscreen, "退出全屏", "全屏")}>
+                        if fullscreen {
+                            {IcoExitFullscreen()}
+                        }
+                        if !fullscreen {
+                            {IcoFullscreen()}
+                        }
+                    </div>
                 </div>
             </div>
         </div>
@@ -351,11 +372,15 @@ func App(props scene.Props) *scene.Instance {
         dlPercent = 62
         dlSpeed = "8.4 MB/s"
         dlBytes = "18.2 / 29.4 MB"
+        if DemoVideoURL() != "" {
+            videoSrc = DemoVideoURL()
+            playing = true
+        }
     }
     let parseKind = PickStr(parseErr != "", "error", PickStr(parsing, "busy", "idle"))
     let parseText = PickStr(parseErr != "", parseErr, parseMsg)
 
-    return <div bg={C_BG} color={C_TEXT} font-size="13" width="1180" height="780" flex-direction="column">
+    return <div bg={C_BG} color={C_TEXT} font-size="13" width="100%" height="100%" flex-direction="column">
         // 工具栏
         <div height="58" padding="0 20" flex-direction="row" align-items="center" justify-content="space-between" bg="#101012" border-bottom={C_LINE} border-bottom-width="1">
             <div flex-direction="row" align-items="center" gap="11">

@@ -245,6 +245,10 @@ func DemoEntries() []sniffer.Entry {
 	}
 }
 
+// DemoVideoURL 返回用于演示/离屏截图的本地样片路径（GX_DEMO_VIDEO 指定）。
+// 离屏模式下让 <video> 节点真实出现在场景树，便于验证 16:9 舞台布局。
+func DemoVideoURL() string { return os.Getenv("GX_DEMO_VIDEO") }
+
 // ---- 本地多段缓冲代理（播放走它，实现边下边播）----
 
 var activeProxy *StreamProxy
@@ -433,6 +437,10 @@ func Ico(name, size, color string) *scene.Instance {
 func IcoPlay() *scene.Instance  { return Ico("play", "16", "#f5f5f7") }
 func IcoPause() *scene.Instance { return Ico("pause", "16", "#f5f5f7") }
 
+// IcoFullscreen / IcoExitFullscreen 是静态图标实例，供全屏按钮按状态择一渲染。
+func IcoFullscreen() *scene.Instance     { return Ico("expand-all", "15", "#f5f5f7") }
+func IcoExitFullscreen() *scene.Instance { return Ico("collapse-all", "15", "#f5f5f7") }
+
 // VideoRate 通过 ref 设置倍速。
 func VideoRate(r float64) {
 	if vidHandle != nil {
@@ -513,6 +521,13 @@ func Launch(build func() any) {
 			widgets.Focus(findNode(appWin, ev.NodeID))
 		case "backspace":
 			widgets.InputBackspace(focusedInput(appWin))
+		case "key":
+			// F11 切换全屏（ESC 被后端硬编码为退出应用，不能用于退出全屏）。
+			// 只响应按下沿，避免长按 repeat 反复切换。
+			if ev.Text == "F11" && ev.Event != "repeat" {
+				on := ToggleFullscreen()
+				_ = signal.Safe(func() { fullscreen(on) })
+			}
 		case "click":
 			if n := findNode(appWin, ev.NodeID); n != nil {
 				widgets.Focus(n)
@@ -531,6 +546,11 @@ func Launch(build func() any) {
 	// GX signal，驱动进度条与时间显示。VideoHandle.State 的 caps 句柄在 GX ref
 	// 绑定路径下拿不到注入能力，故直接走 window.VideoState(nodeID)。
 	startVideoProgressLoop(appWin, win)
+
+	// 窗口尺寸轮询：全屏/缩放后读真实逻辑尺寸，算出 16:9 的 video 像素尺寸回投，
+	// 让画面在任何窗口态都保持主流比例并居中铺满（video 组件的 width/height
+	// 必须是显式像素——Rust 解码层把 100% 解析成 0×0 会黑屏）。
+	startWindowSizeLoop(win)
 
 	// 演示自动播放：GX_DEMO_VIDEO 指定本地样片时自动起播（真实窗口录屏用）。
 	if demoVideo := os.Getenv("GX_DEMO_VIDEO"); demoVideo != "" {
@@ -574,6 +594,41 @@ func startVideoProgressLoop(a *app.App, win *rb.Window) {
 			_ = signal.Safe(func() {
 				playTime(st.CurrentTime)
 				playDuration(st.Duration)
+			})
+		}
+	}()
+}
+
+// startWindowSizeLoop 常驻轮询真实窗口逻辑尺寸，算出 16:9 的 video 像素尺寸
+// 回投 GX。仅在尺寸变化时投递，避免无谓重建场景树。全屏/拖拽缩放时自动适配。
+func startWindowSizeLoop(win *rb.Window) {
+	go func() {
+		ticker := time.NewTicker(300 * time.Millisecond)
+		defer ticker.Stop()
+		lastW, lastH := win.DebugWindowSize()
+		vw, vh := StageVideoSize(lastW, lastH)
+		_ = signal.Safe(func() {
+			winW(lastW)
+			winH(lastH)
+			videoW(vw)
+			videoH(vh)
+		})
+		for range ticker.C {
+			if win == nil {
+				continue
+			}
+			w, h := win.DebugWindowSize()
+			if w == lastW && h == lastH {
+				continue
+			}
+			lastW, lastH = w, h
+			vw, vh := StageVideoSize(w, h)
+			nw, nh, nvw, nvh := w, h, vw, vh
+			_ = signal.Safe(func() {
+				winW(nw)
+				winH(nh)
+				videoW(nvw)
+				videoH(nvh)
 			})
 		}
 	}()
