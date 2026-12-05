@@ -19,6 +19,7 @@
 main.gx          GX 源码：Apple Design 影院界面 + signal 状态（舞台 / 片源栏 / 剧集网格）
 bridge.go        手写 Go：Rust 后端装配、sniffer/下载引擎桥、剧集切换、离屏截图
 sniffer/         纯 Go：HTML 视频直链提取 + 剧集列表解析（episode.go）+ HLS 解析（hls.go）
+                  + 浏览器兜底：Windows 用系统 WebView2（browser_windows.go），其它平台用 rod 无头 Chrome（browser_other.go）
 hlsfetch.go      HLS 并发下载分片 + AES-128 解密 + ffmpeg 合并为 mp4
 e2e_test.go      端到端：解析 → 8 线程下载 → 字节校验
 hlsfetch_test.go 端到端：明文/加密 HLS 合并 → ffprobe 校验
@@ -33,7 +34,8 @@ design.md        Apple Design 设计规格（token / 状态 / 文案 / 无障碍
 ## 构建与运行
 
 依赖相邻仓库：`../gox-core`、`../gox-backend`（Rust 静态库需先 `bash gox-backend/rust/rust/build.sh`）。
-可选外部依赖：Chrome/Chromium（仅浏览器兜底解析用，未安装时自动跳过）、ffmpeg（播放与 HLS 合并用）。
+可选外部依赖：Windows 需系统自带 Edge WebView2 Runtime（Win10/11 基本预装，**不随应用打包浏览器**）；
+Linux/macOS 的浏览器兜底需系统有 Chrome/Chromium（可用 `BROWSER_BIN` 指定，未安装则自动降级）；ffmpeg（播放与 HLS 合并用）。
 
 ```bash
 bash build.sh          # gox build main.gx → main.go，再 go build → ./vidpeek
@@ -69,10 +71,15 @@ bash build.sh          # gox build main.gx → main.go，再 go build → ./vidp
   一类），`sniffer/maccms.go` 会走「资源 ID → 第三方播放器 → AES-CBC 解密」链路兜底解析出
   真实 CDN 直链；普通站点零开销，非此类站点安全跳过。密钥在 `maccmsKey` 集中配置，站点
   换播放器时改一处即可。
-- **浏览器兜底（站点无关）**：以上都拿不到时，`sniffer/browser.go` 会用 headless Chromium
-  真正加载页面、等 JS 跑完，再读 `<video>.src`/`currentSrc` 和媒体网络请求；跨域播放器
-  iframe 会被当作顶层页面再加载一次。这样不管站点用什么加密/混淆，只要网页能播就能解析。
-  需系统安装 Chrome/Chromium（或 `BROWSER_BIN` 指定路径），默认仅在前两级失败时自动启用。
+- **浏览器兜底（站点无关）**：以上都拿不到时，内嵌浏览器真正加载页面、等 JS 把播放地址
+  写进 `<video>` 后再读 `src`/`currentSrc`；跨域播放器 iframe 会被当作顶层页面再加载一次。
+  这样不管站点用什么加密/混淆，只要网页能播就能解析。默认仅在前两级失败时自动启用。
+  - **Windows**：`sniffer/browser_windows.go` 用系统自带的 **Edge WebView2 Runtime**，
+    在独立 goroutine 里起隐藏窗口渲染，拿到 URL 即退出。浏览器本体复用系统组件，应用
+    只内嵌一个几百 KB 的加载器，**不打包 Chromium、不增大安装包体积**。
+  - **Linux/macOS**：`sniffer/browser_other.go` 用 **rod**（CDP）驱动系统已安装的
+    Chrome/Chromium（或 `BROWSER_BIN`），同样不打包浏览器；未安装则安全降级为纯 HTTP 解析。
+  - 可用 `GX_SNIFF_BROWSER=1` 强制开启兜底。
 - 播放：本地 mp4/webm/mov 走 Rust 后端 ffmpeg 解码；需系统安装 ffmpeg（按 `FFMPEG_PATH`/`PATH` 探测）。
 
 ## 后续可选增强

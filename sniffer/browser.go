@@ -1,153 +1,88 @@
 package sniffer
 
-// 浏览器兜底解析：用 headless Chromium 真正加载页面，等 JS 执行完（很多站点用 JS
-// 动态解密出播放地址），再读取 <video> 的 src/currentSrc 与媒体网络请求。
-// 这是站点无关的通用兜底——不依赖任何站点特定的解密规则。
+// 内嵌浏览器兜底解析（站点无关）：
+// 在 Windows 上用系统自带的 Edge WebView2 Runtime（Win10/11 预装，应用不打包
+// Chromium，体积几乎不增），隐藏窗口渲染页面，等 JS 执行完再读 <video> 的
+// src/currentSrc 与同源 iframe 内的 video；疑似播放器 iframe 会作为顶层页面
+// 再加载一次，以绕过跨域读不到 contentDocument 的限制。
+// 非 Windows 平台降级为 nil（走纯 HTTP 解析），保证这里能编译、不引入浏览器依赖。
 //
-// 依赖：系统安装 Chrome/Chromium，或设置 BROWSER_BIN 指向可执行文件。
-// 默认关闭（启动浏览器较慢），通过 WithBrowser(opts) 或 GX_SNIFF_BROWSER=1 开启。
+// 平台实现：
+//   - browser_windows.go：WebView2（jchv/go-webview2）
+//   - browser_other.go：非 Windows stub
+// 本文件只放平台无关的公共逻辑，便于跨平台测试。
 
 import (
-	"context"
+	"html"
 	"net/url"
 	"os"
-	"os/exec"
+	"sort"
 	"strings"
 	"sync"
 	"time"
-
-	"github.com/chromedp/cdproto/network"
-	"github.com/chromedp/chromedp"
 )
 
 // browserWait 页面加载后等待 JS 执行/开始播放的时间。
-const browserWait = 8 * time.Second
+const browserWait = 6 * time.Second
 
-// browserSniff 返回浏览器兜底解析到的视频候选。
-// 找不到浏览器或加载失败时安全返回 nil，不影响上层。
-//
-// 两阶段：
-//  1. 加载主页面，读取同源 video.src 与媒体网络请求，并收集页面里的 iframe URL；
-//  2. 对疑似播放器的 iframe（跨域、同源读不到内部 video），把它当顶层页面再加载一次，
-//     读取其中真正播放的 video.src —— 这是「内嵌网页等几秒看 video 标签」的核心。
-func browserSniff(pageURL string, opts Options) []Entry {
-	bin := browserBinary()
-	if bin == "" {
-		return nil
+// browserScanResult 是注入脚本从页面读回的一轮结果。
+type browserScanResult struct {
+	Videos []string `json:"videos"`
+	Frames []string `json:"frames"`
+}
+
+// browserCollector 线程安全地汇总多轮扫描结果。
+// 每次导航（主页面、播放器 iframe）都会触发一次脚本回调。
+type browserCollector struct {
+	mu     sync.Mutex
+	seen   map[string]string // 视频 URL -> 来源标记
+	frames map[string]bool   // iframe 原始 URL（去重）
+}
+
+func newBrowserCollector() *browserCollector {
+	return &browserCollector{
+		seen:   map[string]string{},
+		frames: map[string]bool{},
 	}
-	allocOpts := append(chromedp.DefaultExecAllocatorOptions[:],
-		chromedp.ExecPath(bin),
-		chromedp.Flag("headless", true),
-		chromedp.Flag("no-sandbox", true),
-		chromedp.Flag("disable-gpu", true),
-		chromedp.Flag("disable-dev-shm-usage", true),
-		chromedp.Flag("autoplay-policy", "no-user-gesture-required"),
-		chromedp.Flag("mute-audio", true),
-	)
-	allocCtx, cancel := chromedp.NewExecAllocator(context.Background(), allocOpts...)
-	defer cancel()
-	ctx, cancelCtx := chromedp.NewContext(allocCtx)
-	defer cancelCtx()
+}
 
-	timeout := browserWait*3 + 30*time.Second
-	if opts.Timeout > 0 && opts.Timeout > browserWait {
-		timeout = opts.Timeout + 2*browserWait
+// absorb 合并一轮扫描：videos 记为候选，frames 供后续顶层导航用。
+func (c *browserCollector) absorb(r browserScanResult, source string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for _, raw := range r.Videos {
+		addBrowserCandidate(c.seen, raw, source)
 	}
-	taskCtx, cancelTask := context.WithTimeout(ctx, timeout)
-	defer cancelTask()
-
-	// seen 收集所有视频候选；源标记便于区分来源。
-	var mu sync.Mutex
-	seen := map[string]string{}
-	add := func(raw, source string) {
+	for _, raw := range r.Frames {
 		raw = strings.TrimSpace(raw)
-		if raw == "" || strings.HasPrefix(raw, "blob:") || strings.HasPrefix(raw, "data:") {
-			return
-		}
-		lower := strings.ToLower(raw)
-		if !isVideoLike(raw) && !strings.Contains(lower, "mime_type=video") &&
-			!strings.Contains(lower, "m3u8") {
-			return
-		}
-		mu.Lock()
-		if _, ok := seen[raw]; !ok {
-			seen[raw] = source
-		}
-		mu.Unlock()
-	}
-
-	// 媒体网络请求（覆盖 hls.js MediaSource 场景，此时 video.src 是 blob:）。
-	chromedp.ListenTarget(ctx, func(ev interface{}) {
-		e, ok := ev.(*network.EventRequestWillBeSent)
-		if !ok {
-			return
-		}
-		rt := string(e.Type)
-		u := e.Request.URL
-		var ct string
-		if v, ok := e.Request.Headers["Content-Type"]; ok {
-			ct, _ = v.(string)
-		}
-		if strings.Contains(rt, "Media") || strings.Contains(ct, "video") ||
-			strings.Contains(u, "mime_type=video") {
-			add(u, "browser-network")
-		}
-	})
-
-	// 读取当前页面所有 video 的 src/currentSrc；同时收集 iframe URL。
-	readJS := `(function(){var out={videos:[],frames:[]};
-		var vs=document.querySelectorAll('video');
-		for(var i=0;i<vs.length;i++){out.videos.push(vs[i].getAttribute('src')||'',vs[i].currentSrc||'');}
-		var fs=document.querySelectorAll('iframe');
-		for(var j=0;j<fs.length;j++){try{var d=fs[j].contentDocument;
-			if(d){var vs2=d.querySelectorAll('video');for(var k=0;k<vs2.length;k++){out.videos.push(vs2[k].getAttribute('src')||'',vs2[k].currentSrc||'');}}
-			if(fs[j].src){out.frames.push(fs[j].src);}}catch(e){if(fs[j].src){out.frames.push(fs[j].src);}}}
-		return out;})()`
-
-	type pageInfo struct {
-		Videos []string `json:"videos"`
-		Frames []string `json:"frames"`
-	}
-
-	// 阶段 1：主页面。
-	var info pageInfo
-	err := chromedp.Run(taskCtx,
-		network.Enable(),
-		chromedp.Navigate(pageURL),
-		chromedp.Sleep(browserWait),
-		chromedp.Evaluate(readJS, &info),
-	)
-	for _, v := range info.Videos {
-		add(v, "browser-video")
-	}
-
-	// 阶段 2：把疑似播放器的 iframe 当顶层页面再加载。
-	// 复用同一 taskCtx 的 page target（同一 context 内 Navigate 会切到新页面）。
-	pageBase, _ := urlParseBase(pageURL)
-	for _, frame := range info.Frames {
-		abs := resolveURL(pageBase, frame)
-		if abs == "" || !isPlayerFrame(abs) {
-			continue
-		}
-		var finfo pageInfo
-		ferr := chromedp.Run(taskCtx,
-			chromedp.Navigate(abs),
-			chromedp.Sleep(browserWait),
-			chromedp.Evaluate(readJS, &finfo),
-		)
-		for _, v := range finfo.Videos {
-			add(v, "browser-iframe")
-		}
-		if ferr != nil && len(seen) == 0 {
-			continue
+		if raw != "" {
+			c.frames[raw] = true
 		}
 	}
-	if err != nil && len(seen) == 0 {
-		return nil
-	}
+}
 
-	out := make([]Entry, 0, len(seen))
-	for raw, src := range seen {
+// playerFrames 返回疑似播放器 iframe 的绝对 URL（供平台实现作为顶层再加载）。
+func (c *browserCollector) playerFrames(pageURL string) []string {
+	base, _ := url.Parse(pageURL)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	out := make([]string, 0, len(c.frames))
+	for raw := range c.frames {
+		abs := resolveURL(base, raw)
+		if abs != "" && isPlayerFrame(abs) {
+			out = append(out, abs)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+// entries 把收集到的候选转换为对外 Entry 列表。
+func (c *browserCollector) entries() []Entry {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	out := make([]Entry, 0, len(c.seen))
+	for raw, src := range c.seen {
 		format := formatOf(raw)
 		if format == "" {
 			format = "mp4"
@@ -155,6 +90,22 @@ func browserSniff(pageURL string, opts Options) []Entry {
 		out = append(out, Entry{URL: raw, Format: format, Source: src, Label: labelOf(raw)})
 	}
 	return out
+}
+
+// addBrowserCandidate 过滤 blob:/data:/非视频 URL 后写入 seen（调用方持锁）。
+func addBrowserCandidate(seen map[string]string, raw, source string) {
+	raw = strings.TrimSpace(html.UnescapeString(raw))
+	if raw == "" || strings.HasPrefix(raw, "blob:") || strings.HasPrefix(raw, "data:") {
+		return
+	}
+	lower := strings.ToLower(raw)
+	if !isVideoLike(raw) && !strings.Contains(lower, "mime_type=video") &&
+		!strings.Contains(lower, "m3u8") {
+		return
+	}
+	if _, ok := seen[raw]; !ok {
+		seen[raw] = source
+	}
 }
 
 // isPlayerFrame 判断 iframe 是否像播放器页（值得作为顶层再加载）。
@@ -168,33 +119,15 @@ func isPlayerFrame(raw string) bool {
 	return false
 }
 
-// urlParseBase 解析页面 URL 为 *url.URL，供 resolveURL 用。
+// urlParseBase 解析页面 URL 为 *url.URL，供平台实现用。
 func urlParseBase(raw string) (*url.URL, error) {
 	return url.Parse(raw)
 }
 
-// browserBinary 查找可用的 Chromium/Chrome 可执行文件。
-func browserBinary() string {
-	if p := os.Getenv("BROWSER_BIN"); p != "" {
-		if _, err := os.Stat(p); err == nil {
-			return p
-		}
-	}
-	for _, name := range []string{
-		"google-chrome-stable", "google-chrome", "chromium", "chromium-browser",
-	} {
-		if p, err := exec.LookPath(name); err == nil && p != "" {
-			return p
-		}
-	}
-	return ""
-}
-
-// browserEnabled 是否启用浏览器兜底（默认关闭，避免每次都启动浏览器）。
+// browserEnabled 是否启用内嵌浏览器兜底（默认关闭，避免每次都起渲染进程）。
 func browserEnabled(opts Options) bool {
 	if os.Getenv("GX_SNIFF_BROWSER") == "1" {
 		return true
 	}
 	return opts.Browser
 }
-

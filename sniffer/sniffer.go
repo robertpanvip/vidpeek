@@ -34,7 +34,7 @@ type Options struct {
 	UserAgent string             // 自定义 UA，空用默认浏览器 UA
 	Header    map[string]string  // 附加请求头
 	Client    *http.Client       // 自定义 client，nil 用默认
-	Browser   bool               // 是否启用 headless 浏览器兜底（需系统装 Chrome/Chromium）
+	Browser   bool               // 是否启用内嵌浏览器兜底（Windows 用系统 WebView2，其它平台降级为无）
 }
 
 // 视频文件扩展名 → 规范格式名。
@@ -76,7 +76,8 @@ func Fetch(pageURL string, opts Options) ([]Entry, error) {
 		}
 	}
 	if len(entries) == 0 && browserEnabled(opts) {
-		// 兜底 2：headless 浏览器真正执行页面 JS 后读 <video>.src / 媒体请求（站点无关，较慢）。
+		// 兜底 2：内嵌浏览器真正执行页面 JS 后读 <video>.src（站点无关，较慢）。
+		// Windows 用系统自带 WebView2；其它平台返回 nil 安全降级。
 		if b := browserSniff(finalURL, opts); len(b) > 0 {
 			entries = append(entries, b...)
 		}
