@@ -50,11 +50,18 @@ type FetchProgress struct {
 // ---- 解析 ----
 
 // ParsePage 解析页面 URL 中的视频源。直链直接返回单条候选。
+// 三级兜底：普通正则/AES 适配 → headless 浏览器真正执行 JS 读 video.src。
+// 浏览器兜底仅在前面都失败、且系统有 Chrome/Chromium 时自动启用。
 func ParsePage(pageURL string) ([]sniffer.Entry, error) {
 	if e, ok := sniffer.ExtractDirect(pageURL); ok {
 		return []sniffer.Entry{e}, nil
 	}
-	return sniffer.Fetch(pageURL, sniffer.Options{Timeout: 12 * time.Second})
+	entries, err := sniffer.Fetch(pageURL, sniffer.Options{Timeout: 12 * time.Second})
+	if len(entries) > 0 || err != nil {
+		return entries, err
+	}
+	// 兜底：内嵌浏览器加载页面，等 JS 跑完读 <video>.src（含跨域 iframe）。
+	return sniffer.Fetch(pageURL, sniffer.Options{Timeout: 75 * time.Second, Browser: true})
 }
 
 // EmptyEntries 供 GX 声明 sig 的空切片初值。

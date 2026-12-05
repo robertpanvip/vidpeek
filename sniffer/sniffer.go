@@ -34,6 +34,7 @@ type Options struct {
 	UserAgent string             // 自定义 UA，空用默认浏览器 UA
 	Header    map[string]string  // 附加请求头
 	Client    *http.Client       // 自定义 client，nil 用默认
+	Browser   bool               // 是否启用 headless 浏览器兜底（需系统装 Chrome/Chromium）
 }
 
 // 视频文件扩展名 → 规范格式名。
@@ -69,9 +70,15 @@ func Fetch(pageURL string, opts Options) ([]Entry, error) {
 	}
 	entries := Extract(string(body), finalURL)
 	if len(entries) == 0 {
-		// 苹果 CMS + 加密播放器的兜底：普通正则抓不到时，尝试解 JS 里的加密链路。
+		// 兜底 1：苹果 CMS + 加密播放链路（站点特定，快）。
 		if enc := ResolveMaccms(finalURL, body, opts); len(enc) > 0 {
 			entries = append(entries, enc...)
+		}
+	}
+	if len(entries) == 0 && browserEnabled(opts) {
+		// 兜底 2：headless 浏览器真正执行页面 JS 后读 <video>.src / 媒体请求（站点无关，较慢）。
+		if b := browserSniff(finalURL, opts); len(b) > 0 {
+			entries = append(entries, b...)
 		}
 	}
 	return entries, nil
