@@ -67,7 +67,14 @@ func Fetch(pageURL string, opts Options) ([]Entry, error) {
 	if err != nil {
 		return nil, err
 	}
-	return Extract(string(body), finalURL), nil
+	entries := Extract(string(body), finalURL)
+	if len(entries) == 0 {
+		// 苹果 CMS + 加密播放器的兜底：普通正则抓不到时，尝试解 JS 里的加密链路。
+		if enc := ResolveMaccms(finalURL, body, opts); len(enc) > 0 {
+			entries = append(entries, enc...)
+		}
+	}
+	return entries, nil
 }
 
 // Extract 从 HTML 文本里提取视频候选；baseURL 用于把相对链接绝对化。
@@ -212,6 +219,13 @@ func absolute(base *url.URL, raw string) string {
 
 func formatOf(raw string) string {
 	lower := strings.ToLower(raw)
+	// CDN 直链常无文件扩展名，靠 mime_type 参数标识（如 akamaized.net）。
+	if strings.Contains(lower, "mime_type=video_mp4") || strings.Contains(lower, "mime_type=video%2fmp4") {
+		return "mp4"
+	}
+	if strings.Contains(lower, "mime_type=application/x-mpegurl") || strings.Contains(lower, "m3u8") {
+		return "m3u8"
+	}
 	// 去掉查询串与锚点后取扩展名。
 	path := lower
 	if i := strings.IndexAny(path, "?#"); i >= 0 {

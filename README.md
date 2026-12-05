@@ -64,6 +64,10 @@ bash build.sh          # gox build main.gx → main.go，再 go build → ./vidp
   改写本地 playlist → ffmpeg 合并封装为 mp4（`hlsfetch.go`）。已通过明文与加密 HLS 的端到端测试。
 - 剧集：`sniffer.Episode` 从 `<a>` 锚文本与 JS/JSON 对象里提取带集数的链接，中文数字
   （「第十二集」）、`EP05`/`第8话` 均支持，按集数排序去重。
+- 苹果 CMS 加密站：页面没有直链时（如 `player_aaaa` + `playData` + AES 的 v2player/233dm
+  一类），`sniffer/maccms.go` 会走「资源 ID → 第三方播放器 → AES-CBC 解密」链路兜底解析出
+  真实 CDN 直链；普通站点零开销，非此类站点安全跳过。密钥在 `maccmsKey` 集中配置，站点
+  换播放器时改一处即可。
 - 播放：本地 mp4/webm/mov 走 Rust 后端 ffmpeg 解码；需系统安装 ffmpeg（按 `FFMPEG_PATH`/`PATH` 探测）。
 
 ## 后续可选增强
