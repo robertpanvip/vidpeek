@@ -21,6 +21,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -82,9 +83,104 @@ func ParseAsync(raw string) {
 			candidates(entries)
 			selectedURL(entries[0].URL)
 			selectedLabel(entries[0].Label)
+			selectedFmt(strings.ToUpper(entries[0].Format))
+			cacheKind(entries[0].Format)
 			parseMsg(fmt.Sprintf("找到 %d 个视频源", len(entries)))
 		})
 	}()
+}
+
+// EmptyEpisodes 供 GX 声明剧集 signal 的空切片初值。
+func EmptyEpisodes() []sniffer.Episode { return []sniffer.Episode{} }
+
+// EpisodeIndices 返回 0..n-1 的索引切片，供 GX <For> 渲染剧集网格
+// （GX 不支持 C 风格 for 循环，只能遍历集合）。
+func EpisodeIndices(n int) []int {
+	out := make([]int, n)
+	for i := range out {
+		out[i] = i
+	}
+	return out
+}
+
+// FetchEpisodes 暴露剧集解析给同 package 的测试/GX 调用。
+func FetchEpisodes(raw string) ([]sniffer.Episode, error) {
+	return sniffer.FetchEpisodes(raw, sniffer.Options{Timeout: 12 * time.Second})
+}
+
+// ParseEpisodesAsync 抓页面解析剧集列表（上一集/下一集导航用），回投 episodes signal。
+// 解析失败不覆盖已有列表——剧集是增强能力，不影响主流程。
+func ParseEpisodesAsync(raw string) {
+	go func() {
+		eps, err := sniffer.FetchEpisodes(raw, sniffer.Options{Timeout: 12 * time.Second})
+		_ = signal.Safe(func() {
+			if err != nil || len(eps) == 0 {
+				return
+			}
+			episodes(eps)
+			currentEp(0)
+		})
+	}()
+}
+
+// SelectEpisodeAsync 选中一集。直链直接用；剧集页则抓该页提取视频源（优先 m3u8）
+// 再回投。epTitle 展示在舞台，idx 用于上一集/下一集定位。
+func SelectEpisodeAsync(ep sniffer.Episode, idx int) {
+	_ = signal.Safe(func() {
+		currentEp(idx)
+		epTitle(ep.Title)
+		videoSrc("")
+		dlState("idle")
+		dlPercent(0)
+		dlErr("")
+		playing(false)
+	})
+	if ep.IsDirect {
+		_ = signal.Safe(func() {
+			selectedURL(ep.URL)
+			selectedLabel(ep.Title)
+			selectedFmt(strings.ToUpper(ep.Format))
+			cacheKind(ep.Format)
+			parseMsg(fmt.Sprintf("第 %d 集 · 直链", idx+1))
+		})
+		_ = signal.Safe(doCache)
+		return
+	}
+	go func() {
+		entries, err := ParsePage(ep.URL)
+		_ = signal.Safe(func() {
+			if err != nil || len(entries) == 0 {
+				parseErr("第 " + strconv.Itoa(idx+1) + " 集未解析到视频源")
+				return
+			}
+			chosen := entries[0]
+			for _, e := range entries {
+				if e.Format == "m3u8" {
+					chosen = e
+					break
+				}
+			}
+			parseErr("")
+			selectedURL(chosen.URL)
+			selectedLabel(ep.Title)
+			selectedFmt(strings.ToUpper(chosen.Format))
+			cacheKind(chosen.Format)
+			parseMsg(fmt.Sprintf("第 %d 集 · %s", idx+1, chosen.Format))
+		})
+		_ = signal.Safe(doCache)
+	}()
+}
+
+// HlsDestFor 为 m3u8 URL 生成本地 mp4 落盘路径，确保目录存在。
+func HlsDestFor(raw string) string {
+	dir := DownloadDir()
+	_ = os.MkdirAll(dir, 0o755)
+	return filepath.Join(dir, hlsLocalName(raw))
+}
+
+// StartHLSFetch 走 HLS 并发下载 + ffmpeg 合并链路（GX: fetchHLS(...)）。
+func StartHLSFetch(raw, dest string, threads int, cb func(FetchProgress)) {
+	FetchHLS(raw, dest, threads, cb)
 }
 
 // PickStr 供 GX 代替三元表达式（GX 不支持 ?:）。
@@ -93,6 +189,19 @@ func PickStr(cond bool, a, b string) string {
 		return a
 	}
 	return b
+}
+
+// DemoEpisodes 离屏截图用的示例剧集（展示上一集/下一集与剧集网格）。
+func DemoEpisodes() []sniffer.Episode {
+	titles := []string{"第1集", "第2集", "第3集", "第4集", "第5集", "第6集", "第7集", "第8集", "第9集", "第10集"}
+	out := make([]sniffer.Episode, len(titles))
+	for i, t := range titles {
+		out[i] = sniffer.Episode{
+			Title: t, URL: fmt.Sprintf("https://site.test/play/%d.html", i+1),
+			Index: i + 1, IsDirect: false,
+		}
+	}
+	return out
 }
 
 // DemoEntries 离屏截图用的示例候选。

@@ -16,11 +16,14 @@
 ## 架构
 
 ```
-main.gx         GX 源码：Apple Design 影院界面 + signal 状态（左侧影院舞台 / 右侧片源栏）
-bridge.go       手写 Go：Rust 后端装配、sniffer/下载引擎桥、离屏截图
-sniffer/        纯 Go：抓取 HTML，提取 <video>/<source>/JS 内嵌的 mp4/m3u8 直链
-e2e_test.go     端到端测试：本地服务 → 解析 → 8 线程下载 → 校验落盘
-design.md       Apple Design 设计规格（token / 状态 / 文案 / 无障碍）
+main.gx          GX 源码：Apple Design 影院界面 + signal 状态（舞台 / 片源栏 / 剧集网格）
+bridge.go        手写 Go：Rust 后端装配、sniffer/下载引擎桥、剧集切换、离屏截图
+sniffer/         纯 Go：HTML 视频直链提取 + 剧集列表解析（episode.go）+ HLS 解析（hls.go）
+hlsfetch.go      HLS 并发下载分片 + AES-128 解密 + ffmpeg 合并为 mp4
+e2e_test.go      端到端：解析 → 8 线程下载 → 字节校验
+hlsfetch_test.go 端到端：明文/加密 HLS 合并 → ffprobe 校验
+episode_e2e_test.go 端到端：剧集索引 → 切集 → 抓该集视频源
+design.md        Apple Design 设计规格（token / 状态 / 文案 / 无障碍）
 ```
 
 解析与下载都是纯 Go 能力，跑在桌面宿主的 `net/http` 上，**没有浏览器 CORS 限制**——这正是
@@ -43,9 +46,13 @@ bash build.sh          # gox build main.gx → main.go，再 go build → ./vidp
 ## 使用
 
 1. 从浏览器复制网页地址，粘到右侧输入框，点「解析」；也可直接粘贴 `.mp4` / `.m3u8` 直链。
-2. 在「可用视频」里点选一路——选中即开始后台快取，并在左侧影院舞台显示片名。
+2. 在「可用视频」里点选一路 —— 选中即开始后台快取，并在左侧影院舞台显示片名。
 3. 点舞台底部控制条的播放键即可观看；远端源立即可播，不必等快取完成。
 4. 快取完成后若未在播放会自动切成本地文件；线程数（4/8/16）在右侧栏底部调整，可取消快取。
+
+**剧集（上一集/下一集）**：解析视频站页面时，会自动提取「第N集 / EP N / 第N话」链接组成剧集列表。
+点右侧「剧集」网格的集数，或舞台控制条的「上一集 / 下一集」即可切换。若某集链接是剧集页而非
+视频直链，会自动抓取该页提取视频源（优先 m3u8）并启动快取。
 
 ## 支持范围与边界
 
@@ -53,12 +60,15 @@ bash build.sh          # gox build main.gx → main.go，再 go build → ./vidp
   mp4/m4v/webm/mov/m3u8 直链；相对地址自动绝对化、HTML 实体解码、去重排序。
 - 链接：`thunder://` / `magnet:` / `ed2k://` 可由 `runtime/download.ResolveURL` 还原，
   其中 magnet/ed2k 只解析出哈希、需外部 P2P 下载器（aria2），本工具不做 P2P 下载。
-- m3u8/HLS：下载引擎会把清单当普通文件分块下载；**HLS 切片合并播放**尚未实现（见下）。
+- m3u8/HLS：完整支持。解析 master 选最高码率变体 → 并发下载所有分片与 AES-128 密钥 →
+  改写本地 playlist → ffmpeg 合并封装为 mp4（`hlsfetch.go`）。已通过明文与加密 HLS 的端到端测试。
+- 剧集：`sniffer.Episode` 从 `<a>` 锚文本与 JS/JSON 对象里提取带集数的链接，中文数字
+  （「第十二集」）、`EP05`/`第8话` 均支持，按集数排序去重。
 - 播放：本地 mp4/webm/mov 走 Rust 后端 ffmpeg 解码；需系统安装 ffmpeg（按 `FFMPEG_PATH`/`PATH` 探测）。
 
 ## 后续可选增强
 
-1. HLS 清单解析 + 分片合并（ffmpeg `-i local.m3u8` 或直接合并 ts）。
-2. 站点登录态：把浏览器 Cookie 通过 `Options.Header` 注入下载请求。
-3. 自动嗅探：粘贴 URL 后并行探测 og:video / JSON-LD 里的媒体地址。
+1. 站点登录态：把浏览器 Cookie 通过 `Options.Header` 注入下载与 HLS 请求（当前已预留 Header 注入）。
+2. 剧集自动嗅探：从 og:video / JSON-LD / 页面内嵌播放列表里发现更多集数规律。
+3. DASH/MPD 支持（ffmpeg 同样能合并）。
 4. Web 端复用：用 `download.Sink` + StreamSaver 做浏览器落盘版本（CORS 取决于站点）。

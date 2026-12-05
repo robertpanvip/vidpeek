@@ -30,6 +30,12 @@ sig videoSrc = ""
 sig videoPath = ""
 sig playing = false
 sig rate = 1.0
+// 剧集导航
+sig episodes = []sniffer.Episode{}
+sig currentEp = 0
+sig epTitle = ""
+// 当前源格式（决定走普通下载还是 HLS 合并）
+sig cacheKind = "mp4"
 
 // ---- 配色 / 字号令牌（Apple 2025+ 深色语义）----
 const C_BG = "#0b0b0d"
@@ -63,13 +69,21 @@ func doParse() {
         parseMsg = ""
         return
     }
+    // 新页面：同步清空旧结果，再并行解析视频源与剧集列表（避免异步完成顺序导致剧集被误清）。
+    episodes = []sniffer.Episode{}
+    epTitle = ""
+    currentEp = 0
     ParseAsync(raw)
+    // 同时解析剧集列表（上一集/下一集）；失败不影响主流程。
+    ParseEpisodesAsync(raw)
 }
 
 func pick(e sniffer.Entry) {
     selectedURL = e.URL
     selectedLabel = e.label
     selectedFmt = strings.toUpper(e.format)
+    cacheKind = e.format
+    epTitle = ""
     playing = false
     videoSrc = ""
     dlState = "idle"
@@ -77,6 +91,48 @@ func pick(e sniffer.Entry) {
     dlErr = ""
     // 选中即自动快取到后台，播放走远端源；快取完成后本地接管。
     doCache()
+}
+
+// selectEp 选中某一集（剧集导航）。
+func selectEp(idx int) {
+    if idx < 0 || idx >= len(episodes) { return }
+    SelectEpisodeAsync(episodes[idx], idx)
+}
+
+func prevEp() { selectEp(currentEp - 1) }
+func nextEp() { selectEp(currentEp + 1) }
+
+// applyFetch 统一处理下载/HLS 回投的进度快照。dest 在完成时装载到本地播放。
+func applyFetch(p FetchProgress, dest string) {
+    if p.state == "done" {
+        dlState = "done"
+        dlPercent = 100
+        dlSpeed = ""
+        dlBytes = "本地就绪"
+        if !playing {
+            videoSrc = dest
+        }
+        return
+    }
+    if p.state == "error" {
+        dlState = "error"
+        dlErr = p.errMsg
+        return
+    }
+    if p.state == "canceled" {
+        dlState = "idle"
+        dlPercent = 0
+        dlBytes = "已取消"
+        return
+    }
+    if p.state == "paused" {
+        dlState = "paused"
+        return
+    }
+    dlPercent = p.percent
+    dlSpeed = p.speed
+    dlBytes = p.loadedText
+    dlState = "running"
 }
 
 func doCache() {
@@ -90,40 +146,17 @@ func doCache() {
     dlPercent = 0
     dlSpeed = "—"
     dlBytes = "准备中…"
-    let dest = DestFor(selectedURL)
+    let dest = PickStr(cacheKind == "m3u8", HlsDestFor(selectedURL), DestFor(selectedURL))
     videoPath = dest
-    StartFetch(selectedURL, dest, threads, func(p FetchProgress) {
-        Signal.safe(() => {
-            if p.state == "done" {
-                dlState = "done"
-                dlPercent = 100
-                dlSpeed = ""
-                dlBytes = "本地就绪"
-                if !playing {
-                    videoSrc = dest
-                }
-                return
-            }
-            if p.state == "error" {
-                dlState = "error"
-                dlErr = p.errMsg
-                return
-            }
-            if p.state == "canceled" {
-                dlState = "idle"
-                dlPercent = 0
-                dlBytes = "已取消"
-                return
-            }
-            if p.state == "paused" {
-                dlState = "paused"
-                return
-            }
-            dlPercent = p.percent
-            dlSpeed = p.speed
-            dlBytes = p.loadedText
-            dlState = "running"
+    if cacheKind == "m3u8" {
+        dlBytes = "解析 HLS 播放列表…"
+        StartHLSFetch(selectedURL, dest, threads, func(p FetchProgress) {
+            Signal.safe(() => applyFetch(p, dest))
         })
+        return
+    }
+    StartFetch(selectedURL, dest, threads, func(p FetchProgress) {
+        Signal.safe(() => applyFetch(p, dest))
     })
 }
 
@@ -191,6 +224,16 @@ func SourceRow(props scene.Props) *scene.Instance {
     </div>
 }
 
+func EpisodeChip(props scene.Props) *scene.Instance {
+    let idx = scene.get[int](props, "idx")()
+    let chosen = idx == currentEp
+    let bg = PickStr(chosen, C_ACCENT, C_SURFACE)
+    let fg = PickStr(chosen, "#ffffff", C_TEXT2)
+    return <div gx-role="button" onClick={() => selectEp(idx)} bg={bg} border-radius={R_SMALL} corner-style={SQUI} height="30" flex-direction="column" align-items="center" justify-content="center" width="100%">
+        <span color={fg} font-size="11" weight="bold">{fmt.sprint(idx + 1)}</span>
+    </div>
+}
+
 func SectionLabel(props scene.Props) *scene.Instance {
     let text = scene.get[string](props, "text")()
     return <span color={C_TEXT2} font-size="11" weight="bold" letter-spacing="0.6">{text}</span>
@@ -213,8 +256,8 @@ func Stage(props scene.Props) *scene.Instance {
         // 1) 顶部信息条
         <div padding="16 20" flex-direction="row" align-items="flex-start" justify-content="space-between" width="100%" gap="12">
             <div flex-direction="column" gap="4" overflow="hidden">
-                <span color={C_TEXT} font-size="26" weight="bold" letter-spacing="-0.4" overflow="hidden" white-space="nowrap">{PickStr(selectedLabel == "", "VidPeek 影院", selectedLabel)}</span>
-                <span color={C_TEXT2} font-size="11" overflow="hidden" white-space="nowrap">{PickStr(selectedLabel == "", "粘贴网页地址 · 解析 · 本地流畅播放", "本地影院 · " + selectedFmt)}</span>
+                <span color={C_TEXT} font-size="26" weight="bold" letter-spacing="-0.4" overflow="hidden" white-space="nowrap">{PickStr(epTitle != "", epTitle, PickStr(selectedLabel == "", "VidPeek 影院", selectedLabel))}</span>
+                <span color={C_TEXT2} font-size="11" overflow="hidden" white-space="nowrap">{PickStr(len(episodes) > 0, PickStr(epTitle == "", "共 " + fmt.sprint(len(episodes)) + " 集 · 可选集数观看", "第 " + fmt.sprint(currentEp + 1) + " / " + fmt.sprint(len(episodes)) + " 集 · " + selectedFmt), PickStr(selectedLabel == "", "粘贴网页地址 · 解析 · 本地流畅播放", "本地影院 · " + selectedFmt))}</span>
             </div>
             if selectedLabel != "" {
                 <div bg="#00000070" border={C_GLASS_EDGE} border-width="1" border-radius="999" padding="5 10" flex-direction="row" align-items="center" gap="6">
@@ -253,6 +296,16 @@ func Stage(props scene.Props) *scene.Instance {
                     }
                 </div>
                 <span color={C_TEXT2} font-size="11">{PickStr(playing, "播放中", "就绪")}</span>
+                if len(episodes) > 0 {
+                    <div flex-direction="row" align-items="center" gap="6" bg="#ffffff0a" border-radius="999" padding="2 4">
+                        <div gx-role="button" onClick={prevEp} bg={PickStr(currentEp > 0, C_SURFACE_2, "#00000000")} border-radius="999" padding="4 8" flex-direction="column" align-items="center" justify-content="center">
+                            <span color={PickStr(currentEp > 0, C_TEXT, C_TEXT3)} font-size="12" weight="bold">上一集</span>
+                        </div>
+                        <div gx-role="button" onClick={nextEp} bg={PickStr(currentEp < len(episodes) - 1, C_SURFACE_2, "#00000000")} border-radius="999" padding="4 8" flex-direction="column" align-items="center" justify-content="center">
+                            <span color={PickStr(currentEp < len(episodes) - 1, C_TEXT, C_TEXT3)} font-size="12" weight="bold">下一集</span>
+                        </div>
+                    </div>
+                }
                 <div gx-role="button" onClick={cycleRate} bg="#ffffff14" border-radius="999" padding="4 9">
                     <span color={C_TEXT} font-size="11" weight="bold">{fmt.sprint(rate, "×")}</span>
                 </div>
@@ -275,6 +328,10 @@ func App(props scene.Props) *scene.Instance {
         selectedLabel = demo[0].label
         selectedFmt = strings.toUpper(demo[0].format)
         parseMsg = fmt.sprint(len(demo), " 个片源")
+        episodes = DemoEpisodes()
+        currentEp = 2
+        epTitle = "第3集"
+        selectedLabel = "第3集"
         dlState = "running"
         dlPercent = 62
         dlSpeed = "8.4 MB/s"
@@ -348,6 +405,21 @@ func App(props scene.Props) *scene.Instance {
                     }
                     <For each={candidates} key={(e sniffer.Entry) => e.URL}>{(e sniffer.Entry) => <SourceRow entry={e}/>}</For>
                 </div>
+
+                if len(episodes) > 0 {
+                    <div height="1" bg={C_LINE} width="100%"/>
+
+                    <div flex-direction="column" gap="8" width="100%">
+                        <div flex-direction="row" align-items="center" justify-content="space-between" width="100%">
+                            <SectionLabel text="剧集"/>
+                            <span color={C_ACCENT} font-size="11" weight="bold">{fmt.sprint(currentEp + 1, " / ", len(episodes))}</span>
+                        </div>
+                        <div flex-direction="row" flex-wrap="wrap" gap="6" width="100%">
+                            <For each={EpisodeIndices(len(episodes))} key={(i int) => i}>{(i int) => <div width="18%"><EpisodeChip idx={i}/></div>}</For>
+                        </div>
+                        <span color={C_TEXT3} font-size="10">点集数切换 · 舞台底部也可上一集/下一集</span>
+                    </div>
+                }
 
                 <div height="1" bg={C_LINE} width="100%"/>
 
