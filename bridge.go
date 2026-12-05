@@ -1,0 +1,393 @@
+package main
+
+// bridge.go —— VidPeek 的手写 Go 装配与能力桥。
+//
+// GX（main.gx）负责界面与响应式状态；本文件负责：
+//  1. Rust 后端装配（窗口 + 输入接线 + 唯一主循环），与 gox/examples/desktop-demo 同构；
+//  2. 把纯 Go 的 sniffer / download 引擎暴露给 GX（GX 通过小写 selector 调用，
+//     编译器自动还原大小写：parsePage → ParsePage、destFor → DestFor…）；
+//  3. 下载进度经回调回投，GX 侧用 Signal.safe 投递到 UI 线程；
+//  4. 离屏模式（-offscreen）产出真实场景树的截图，供设计验证。
+//
+// 为什么下载不走 <downloader> 组件：App 的 configureDownloads 只在建树时按
+// 当时的 Props 登记一次，而本应用的 URL 是用户运行时粘贴/解析出来的动态值。
+// 直接驱动 runtime/download 引擎并用回调回投，才能覆盖「解析 → 选源 → 下载」
+// 的运行时链路；引擎与 downloader 组件共用同一套多线程 Range 分块与断点续传。
+
+import (
+	"encoding/json"
+	"flag"
+	"fmt"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	rb "github.com/gox-projects/gox-backend/rust/go"
+	app "github.com/robertpanvip/gox-core/runtime/app"
+	"github.com/robertpanvip/gox-core/runtime/download"
+	"github.com/robertpanvip/gox-core/runtime/probe"
+	scene "github.com/robertpanvip/gox-core/runtime/scene"
+	"github.com/robertpanvip/gox-core/runtime/signal"
+	"github.com/robertpanvip/gox-core/widgets"
+
+	"github.com/robertpanvip/vidpeek/sniffer"
+)
+
+// ---- 下载/解析桥类型（GX 以小写访问：p.percent → p.Percent）----
+
+// FetchProgress 是一次下载的状态快照，回投给 GX 更新 signal。
+type FetchProgress struct {
+	Percent   float64
+	Speed     string
+	LoadedText string
+	State     string // running / paused / done / error / canceled
+	ErrMsg    string
+}
+
+// ---- 解析 ----
+
+// ParsePage 解析页面 URL 中的视频源。直链直接返回单条候选。
+func ParsePage(pageURL string) ([]sniffer.Entry, error) {
+	if e, ok := sniffer.ExtractDirect(pageURL); ok {
+		return []sniffer.Entry{e}, nil
+	}
+	return sniffer.Fetch(pageURL, sniffer.Options{Timeout: 12 * time.Second})
+}
+
+// EmptyEntries 供 GX 声明 sig 的空切片初值。
+func EmptyEntries() []sniffer.Entry { return []sniffer.Entry{} }
+
+// ParseAsync 在后台解析页面，解析完把结果写回 GX 声明的包级 signal（同一 package）。
+// signal.Safe 把写操作投递到 UI 线程，满足单线程响应式要求。
+func ParseAsync(raw string) {
+	parsing(true)
+	parseMsg("正在解析…")
+	parseErr("")
+	go func() {
+		entries, err := ParsePage(raw)
+		_ = signal.Safe(func() {
+			parsing(false)
+			if err != nil {
+				parseErr(err.Error())
+				parseMsg("解析失败")
+				return
+			}
+			if len(entries) == 0 {
+				candidates(entries)
+				parseMsg("未发现可下载的视频，试试直接粘贴 .mp4 链接")
+				return
+			}
+			candidates(entries)
+			selectedURL(entries[0].URL)
+			selectedLabel(entries[0].Label)
+			parseMsg(fmt.Sprintf("找到 %d 个视频源", len(entries)))
+		})
+	}()
+}
+
+// PickStr 供 GX 代替三元表达式（GX 不支持 ?:）。
+func PickStr(cond bool, a, b string) string {
+	if cond {
+		return a
+	}
+	return b
+}
+
+// DemoEntries 离屏截图用的示例候选。
+func DemoEntries() []sniffer.Entry {
+	return []sniffer.Entry{
+		{URL: "https://cdn.example.com/videos/sample.mp4", Format: "mp4", Source: "video", Label: "sample.mp4"},
+		{URL: "https://cdn.example.com/live/index.m3u8", Format: "m3u8", Source: "source", Label: "index.m3u8"},
+	}
+}
+
+// ---- 下载引擎 ----
+
+var activeTask *download.Task
+
+// DestFor 根据 URL 推断本地落盘路径（~/Videos/VidPeek/<文件名>），确保目录存在。
+func DestFor(raw string) string {
+	name := "video.mp4"
+	if u, err := url.Parse(raw); err == nil {
+		base := filepath.Base(u.Path)
+		if base != "" && base != "." && base != "/" {
+			name = base
+		}
+	}
+	// 去掉查询串里可能残留的字符，避免落盘为奇怪文件名。
+	if i := strings.IndexAny(name, "?#"); i >= 0 {
+		name = name[:i]
+	}
+	dir := DownloadDir()
+	_ = os.MkdirAll(dir, 0o755)
+	return filepath.Join(dir, name)
+}
+
+// DownloadDir 返回下载目录，可用 GX_DOWNLOAD_DIR 覆盖。
+func DownloadDir() string {
+	if d := os.Getenv("GX_DOWNLOAD_DIR"); d != "" {
+		return d
+	}
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return filepath.Join("vidpeek-downloads")
+	}
+	return filepath.Join(home, "Videos", "VidPeek")
+}
+
+// StartFetch 启动多线程下载。回调在 worker 线程触发，GX 侧用 Signal.safe 回投。
+func StartFetch(raw, dest string, threads int, cb func(FetchProgress)) {
+	if activeTask != nil {
+		activeTask.Cancel()
+	}
+	if threads < 1 {
+		threads = 8
+	}
+	if threads > 32 {
+		threads = 32
+	}
+	task := download.NewTask(download.Options{
+		URL:     raw,
+		Dest:    dest,
+		Threads: threads,
+		OnProgress: func(p download.Progress) {
+			cb(FetchProgress{
+				Percent:    p.Percent,
+				Speed:      sniffer.HumanBytes(p.Speed),
+				LoadedText: fmt.Sprintf("%s / %s", humanBytes(p.Loaded), humanBytes(p.Total)),
+				State:      "running",
+			})
+		},
+		OnState: func(s string) {
+			state := s
+			switch s {
+			case download.StateDone:
+				state = "done"
+			case download.StateError:
+				state = "error"
+			case download.StatePaused:
+				state = "paused"
+			case download.StateCanceled:
+				state = "canceled"
+			}
+			cb(FetchProgress{State: state})
+		},
+		OnError: func(err error) {
+			cb(FetchProgress{State: "error", ErrMsg: err.Error()})
+		},
+	})
+	activeTask = task
+	task.Start()
+}
+
+func humanBytes(n int64) string {
+	if n <= 0 {
+		return "0 B"
+	}
+	units := []string{"B", "KB", "MB", "GB"}
+	f := float64(n)
+	i := 0
+	for f >= 1024 && i < len(units)-1 {
+		f /= 1024
+		i++
+	}
+	return fmt.Sprintf("%.1f %s", f, units[i])
+}
+
+// CancelFetch / PauseFetch / ResumeFetch 命令式控制（GX: cancelFetch() 等）。
+func CancelFetch() {
+	if activeTask != nil {
+		activeTask.Cancel()
+	}
+}
+
+func PauseFetch() {
+	if activeTask != nil {
+		activeTask.Pause()
+	}
+}
+
+func ResumeFetch() {
+	if activeTask != nil {
+		activeTask.Resume()
+	}
+}
+
+// ---- Video ref 句柄（GX 通过 ref={bindVideo} 绑定，按钮调 videoPlay 等）----
+
+var vidHandle *scene.VideoHandle
+
+func BindVideo(el *scene.Element) { vidHandle = el.GetVideo() }
+func VideoPlay() {
+	if vidHandle != nil {
+		vidHandle.Play()
+	}
+}
+func VideoPause() {
+	if vidHandle != nil {
+		vidHandle.Pause()
+	}
+}
+func VideoReplay() {
+	if vidHandle != nil {
+		vidHandle.Stop()
+		vidHandle.Play()
+	}
+}
+
+// ---- 离屏 / 启动 ----
+
+func OffscreenMode() bool { return os.Getenv("GX_OFFSCREEN") != "" }
+
+// ---- 强类型 widget 构造（GX JSX 无法识别外部 Go 包的 struct props，改在 Go 侧构造）----
+
+// Btn 构造预制按钮。variant: primary/secondary/ghost/danger。
+func Btn(label, variant string, onClick func()) *scene.Instance {
+	return widgets.Button(widgets.ButtonProps{
+		Label:   signal.New(label),
+		Variant: signal.New(variant),
+		Width:   signal.New(""),
+		Height:  signal.New(""),
+		Icon:    signal.New(""),
+		OnClick: scene.Handler(func(ctx scene.EventContext) { onClick() }),
+	})
+}
+
+// UrlInput 构造绑定到 pageURL signal 的预制输入框（保留 IME/焦点接线）。
+func UrlInput() *scene.Instance {
+	return widgets.Input(widgets.InputProps{
+		Id:          signal.New("url-input"),
+		Value:       pageURL,
+		Placeholder: signal.New("https://example.com/post/123"),
+		Width:       signal.New("100%"),
+		Tone:        signal.New("primary"),
+		Icon:        signal.New(""),
+		OnInput:     widgets.BindInput(func(s string) { pageURL(s) }),
+	})
+}
+
+// ProgressBar 构造绑定到下载百分比的预制进度条。pct 传 getter 保持响应式。
+func ProgressBar(pct func() int, label func() string) *scene.Instance {
+	return widgets.Progress(widgets.ProgressProps{
+		Value: signal.Computed(pct),
+		Width: signal.New("100%"),
+		Tone:  signal.New("primary"),
+		Label: signal.Computed(label),
+	})
+}
+
+// Launch 是 GX main 调用的唯一入口：解析 -offscreen 分支，否则装配 Rust 后端并跑主循环。
+func Launch(build func() any) {
+	offscreen := flag.Bool("offscreen", false, "离屏渲染真实场景树并输出截图")
+	outDir := flag.String("out", ".", "离屏输出目录")
+	flag.Parse()
+
+	if *offscreen {
+		if err := runOffscreen(build, *outDir); err != nil {
+			fmt.Fprintln(os.Stderr, "offscreen 失败:", err)
+			os.Exit(1)
+		}
+		return
+	}
+
+	handle := app.Use(rb.NewBackend())
+	appWin, err := handle.Render(build, app.WindowConfig{
+		Title: "视频快取 · VidPeek", Width: 960, Height: 640,
+	})
+	if err != nil {
+		panic(err)
+	}
+	defer handle.Close()
+
+	win := handle.WindowOf(appWin).(*rb.Window)
+	win.BindApp(appWin)
+	win.SetDispatcher(func(ev rb.InputEvent) {
+		switch ev.Kind {
+		case "ime_commit":
+			widgets.ClearPreedit()
+			for _, ch := range ev.Text {
+				widgets.InputChar(focusedInput(appWin), ch)
+			}
+		case "ime_preedit":
+			widgets.InputPreedit(focusedInput(appWin), ev.Text)
+		case "focus":
+			widgets.Focus(findNode(appWin, ev.NodeID))
+		case "backspace":
+			widgets.InputBackspace(focusedInput(appWin))
+		case "click":
+			if n := findNode(appWin, ev.NodeID); n != nil {
+				widgets.Focus(n)
+				n.DispatchBubble("onClick", scene.EventContext{
+					Raw: "rust-pointer",
+					Synthetic: &scene.SyntheticEvent{
+						Type: scene.EvClick, NativeName: "onClick",
+						Target: n, CurrentTarget: n,
+						X: float64(ev.X), Y: float64(ev.Y),
+					},
+				})
+			}
+		}
+	})
+	handle.Run()
+}
+
+func findNode(a *app.App, id string) *scene.Node {
+	if a == nil || a.Instance() == nil {
+		return nil
+	}
+	return findNodeIn(a.Instance().Root(), id)
+}
+
+func findNodeIn(n *scene.Node, id string) *scene.Node {
+	if n == nil {
+		return nil
+	}
+	if n.ID.String() == id {
+		return n
+	}
+	for _, c := range n.Children {
+		if hit := findNodeIn(c, id); hit != nil {
+			return hit
+		}
+	}
+	return nil
+}
+
+func focusedInput(a *app.App) *scene.Node {
+	if a == nil || a.Instance() == nil {
+		return nil
+	}
+	return widgets.FocusedInputIn(a.Instance().Root())
+}
+
+// runOffscreen 复用 GX 生成的同一份 build，走 GPU 离屏探针产出 PNG + 节点树。
+func runOffscreen(build func() any, outDir string) error {
+	if err := os.MkdirAll(outDir, 0o755); err != nil {
+		return err
+	}
+	bp := &probe.AppBlueprint{
+		Name: "vidpeek", Title: "视频快取 · VidPeek",
+		Width: 960, Height: 640, Kind: "gx", Build: build,
+	}
+	cfg := probe.OffscreenConfig{
+		Mode: probe.RenderModeGPUOffscreen, Width: 960, Height: 640,
+		App: "vidpeek",
+		Determinism: probe.DeterminismConfig{FixedClockUnixNano: 1700000000000000000, DPR: 1},
+	}
+	driver := probe.AppDriver(rb.NewGPUProbeDriver())
+	defer driver.Close()
+	if err := driver.LoadApp(bp, cfg); err != nil {
+		return err
+	}
+	pngPath := filepath.Join(outDir, "preview.png")
+	snap, err := driver.Snapshot(probe.SnapshotOpts{Screenshot: true, PNGPath: pngPath, WithTree: true})
+	if err != nil {
+		return err
+	}
+	data, _ := json.MarshalIndent(snap, "", "  ")
+	_ = os.WriteFile(filepath.Join(outDir, "preview-tree.json"), append(data, '\n'), 0o644)
+	fmt.Printf("offscreen ok: backend=%s nodes=%d png=%s\n", snap.Backend, len(probe.FlattenTree(snap.Tree)), snap.PNGPath)
+	return nil
+}

@@ -1,0 +1,9 @@
+# GX 转译产物（由 build.sh 从 main.gx 生成）
+main.go
+vidpeek
+preview-tree.json
+
+# 下载内容
+vidpeek-downloads/
+*.part
+*.part.json

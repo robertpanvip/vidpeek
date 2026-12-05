@@ -1,0 +1,263 @@
+// VidPeek —— 视频快取：粘贴网页 URL，解析其中的视频源，多线程下载到本地流畅播放。
+// 界面遵循 Apple Design Skill（macOS utility / 2025+ HIG / 不透明内容层 + 连续圆角）。
+// 业务桥接在 bridge.go（手写 Go）：parsePage / StartFetch / DestFor / launch 等。
+package main
+
+import (
+    scene "github.com/robertpanvip/gox-core/runtime/scene"
+    "strings"
+    "fmt"
+    "github.com/robertpanvip/vidpeek/sniffer"
+)
+
+// ---- 响应式状态（包级 sig → 生成 Signal.New；UI 与桥回投共用）----
+sig pageURL = ""
+sig candidates = []sniffer.Entry{}
+sig selectedURL = ""
+sig selectedLabel = ""
+sig parsing = false
+sig parseMsg = "粘贴网页地址，解析其中的视频"
+sig parseErr = ""
+sig threads = 8
+sig dlPercent = 0.0
+sig dlSpeed = ""
+sig dlBytes = ""
+sig dlState = "idle"
+sig dlErr = ""
+sig videoSrc = ""
+sig videoPath = ""
+
+// 平台与配色：Apple HIG 2025+ 深色快照（不透明内容层，玻璃只留给浮层）。
+const C_BG = "#1e1e1e"
+const C_GROUP = "#000000"
+const C_CARD = "#2c2c2e"
+const C_INPUT = "#1c1c1e"
+const C_LINE = "#38383a"
+const C_TEXT = "#f5f5f7"
+const C_TEXT2 = "#a1a1a6"
+const C_ACCENT = "#0091ff"
+const C_ACCENT_IC = "#5cb8ff"
+const C_GREEN = "#30d158"
+const C_RED = "#ff4245"
+const C_ORANGE = "#ff9230"
+const R_CARD = "12"
+const R_SMALL = "6"
+const R_PILL = "999"
+const SQUI = "continuous"
+
+// ---- 动作 ----
+
+func doParse() {
+    if parsing { return }
+    let raw = pageURL
+    if raw == "" {
+        parseErr = "请先粘贴一个网页地址"
+        parseMsg = "解析失败"
+        return
+    }
+    ParseAsync(raw)
+}
+
+func pick(e sniffer.Entry) {
+    selectedURL = e.URL
+    selectedLabel = e.label
+    dlState = "idle"
+    dlPercent = 0
+    dlErr = ""
+}
+
+func doDownload() {
+    if selectedURL == "" {
+        dlErr = "请先在左侧选择一个视频源"
+        dlState = "error"
+        return
+    }
+    dlErr = ""
+    dlState = "running"
+    dlPercent = 0
+    dlSpeed = "—"
+    dlBytes = "准备中…"
+    let dest = DestFor(selectedURL)
+    videoPath = dest
+    StartFetch(selectedURL, dest, threads, func(p FetchProgress) {
+        Signal.safe(() => {
+            if p.state == "done" {
+                dlState = "done"
+                dlPercent = 100
+                dlSpeed = ""
+                dlBytes = "下载完成"
+                videoSrc = dest
+                return
+            }
+            if p.state == "error" {
+                dlState = "error"
+                dlErr = p.errMsg
+                return
+            }
+            if p.state == "canceled" {
+                dlState = "idle"
+                dlPercent = 0
+                dlBytes = "已取消"
+                return
+            }
+            if p.state == "paused" {
+                dlState = "paused"
+                return
+            }
+            dlPercent = p.percent
+            dlSpeed = p.speed
+            dlBytes = p.loadedText
+            dlState = "running"
+        })
+    })
+}
+
+func setThreads(n int) { threads = n }
+
+// ---- 小组件 ----
+
+func SectionTitle(props scene.Props) *scene.Instance {
+    let text = scene.get[string](props, "text")()
+    return <span color={C_TEXT2} font-size="11" weight="bold" letter-spacing="0.4">{text}</span>
+}
+
+func CandidateRow(props scene.Props) *scene.Instance {
+    let e = scene.get[sniffer.Entry](props, "entry")()
+    let chosen = e.URL == selectedURL
+    let bg = PickStr(chosen, C_ACCENT + "22", C_INPUT)
+    let borderC = PickStr(chosen, C_ACCENT, C_LINE)
+    let fmtColor = PickStr(e.format == "m3u8", C_ORANGE, C_ACCENT_IC)
+    let fmtUpper = strings.toUpper(e.format)
+    let titleColor = C_TEXT
+    return <div gx-role="button" onClick={() => pick(e)} bg={bg} border={borderC} borderWidth="1" border-radius={R_SMALL} corner-style={SQUI} padding="8" flex-direction="row" align-items="center" gap="8" width="100%">
+        <span bg={fmtColor} color={C_TEXT} font-size="10" weight="bold" padding="3" border-radius={R_SMALL} corner-style={SQUI}>{fmtUpper}</span>
+        <div flex-direction="column" gap="2" width="100%">
+            <span color={titleColor} font-size="12" weight="bold">{e.label}</span>
+            <span color={C_TEXT2} font-size="10">{e.URL}</span>
+        </div>
+    </div>
+}
+
+func StatusLine(props scene.Props) *scene.Instance {
+    let kind = scene.get[string](props, "kind")()
+    let msg = scene.get[string](props, "msg")()
+    let color = C_TEXT2
+    if kind == "error" { color = C_RED }
+    if kind == "ok" { color = C_GREEN }
+    if kind == "busy" { color = C_ACCENT_IC }
+    return <span color={color} font-size="11">{msg}</span>
+}
+
+// ---- 三栏：页眉 + 左「来源」+ 右「下载/播放」----
+
+func App(props scene.Props) *scene.Instance {
+    // 离屏模式下注入示例数据，便于设计验证截图。
+    if OffscreenMode() {
+        let demo = DemoEntries()
+        candidates = demo
+        selectedURL = demo[0].URL
+        selectedLabel = demo[0].label
+        parseMsg = fmt.sprint("找到 ", len(demo), " 个视频源")
+    }
+    let dlRunning = dlState == "running"
+    let dlDone = dlState == "done"
+    let statusKind = "idle"
+    if dlState == "error" { statusKind = "error" }
+    if dlDone { statusKind = "ok" }
+    if dlRunning { statusKind = "busy" }
+    let statusMsg = PickStr(dlState == "error", dlErr, PickStr(dlDone, "已保存到本地，可直接播放", PickStr(dlRunning, "多线程下载中 · " + dlSpeed, "就绪")))
+
+    return <div bg={C_BG} color={C_TEXT} font-size="13" width="960" height="640" padding="18" flex-direction="column" gap="14">
+        // 页眉
+        <div flex-direction="row" align-items="center" justify="space-between" height="34">
+            <div flex-direction="row" align-items="center" gap="10">
+                <span bg={C_ACCENT} color={C_TEXT} font-size="13" weight="bold" padding="6" border-radius={R_SMALL} corner-style={SQUI}>▶</span>
+                <div flex-direction="column">
+                    <span color={C_TEXT} font-size="17" weight="bold">视频快取</span>
+                    <span color={C_TEXT2} font-size="10">粘贴网页地址 · 解析 · 多线程下载 · 本地播放</span>
+                </div>
+            </div>
+            <span bg={C_CARD} color={C_ACCENT_IC} font-size="10" weight="bold" padding="5" border-radius={R_PILL} corner-style={SQUI}>LOCAL PLAYBACK</span>
+        </div>
+
+        // 主体两栏
+        <div flex-direction="row" gap="14" width="100%" height="100%">
+            // 左栏：来源解析
+            <div bg={C_GROUP} border-radius={R_CARD} corner-style={SQUI} padding="14" flex-direction="column" gap="12" width="430" height="100%">
+                <SectionTitle text="1 · 网页地址"/>
+
+                {UrlInput()}
+                <div flex-direction="row" gap="8" align-items="center">
+                    {Btn("解析视频", "primary", doParse)}
+                    <StatusLine kind={PickStr(parseErr == "", "idle", "error")} msg={parseMsg}/>
+                </div>
+
+                <div height="1" bg={C_LINE} width="100%"/>
+
+                <div flex-direction="row" align-items="center" justify="space-between" width="100%">
+                    <SectionTitle text="2 · 视频源"/>
+                    <span color={C_TEXT2} font-size="10">{fmt.sprint(len(candidates), " 个")}</span>
+                </div>
+
+                <div flex-direction="column" gap="6" width="100%" height="100%" overflow="auto">
+                    if len(candidates) == 0 {
+                        <div bg={C_CARD} border-radius={R_SMALL} corner-style={SQUI} padding="12" flex-direction="column" gap="6">
+                            <span color={C_TEXT2} font-size="12">还没有视频源</span>
+                            <span color={C_TEXT2} font-size="10">粘贴网页地址点「解析视频」，或直接粘贴 .mp4 / .m3u8 链接。</span>
+                        </div>
+                    }
+                    <For each={candidates} key={(e sniffer.Entry) => e.URL}>{(e sniffer.Entry) => <CandidateRow entry={e}/>}</For>
+                </div>
+            </div>
+
+            // 右栏：下载与播放
+            <div flex-direction="column" gap="14" width="100%" height="100%">
+                // 下载卡片
+                <div bg={C_GROUP} border-radius={R_CARD} corner-style={SQUI} padding="14" flex-direction="column" gap="12" width="100%">
+                    <SectionTitle text="3 · 多线程下载"/>
+                    <div flex-direction="row" align-items="center" justify="space-between" width="100%" gap="8">
+                        <span color={C_TEXT} font-size="12" weight="bold" width="220">{selectedLabel}</span>
+                        <div flex-direction="row" gap="4">
+                            {Btn("4", "secondary", func() { setThreads(4) })}
+                            {Btn("8", "secondary", func() { setThreads(8) })}
+                            {Btn("16", "secondary", func() { setThreads(16) })}
+                        </div>
+                    </div>
+                    <span color={C_TEXT2} font-size="10">{fmt.sprint(threads)} 线程 · HTTP Range 分片 · 断点续传</span>
+                    {ProgressBar(func() int { return int(dlPercent) }, func() string { return fmt.sprint(int(dlPercent), "% · ", dlBytes) })}
+                    <div flex-direction="row" gap="8" align-items="center" width="100%">
+                        {Btn("开始下载", "primary", doDownload)}
+                        {Btn("暂停", "secondary", PauseFetch)}
+                        {Btn("取消", "danger", CancelFetch)}
+                        <StatusLine kind={statusKind} msg={statusMsg}/>
+                    </div>
+                </div>
+
+                // 播放卡片
+                <div bg={C_GROUP} border-radius={R_CARD} corner-style={SQUI} padding="14" flex-direction="column" gap="12" width="100%" height="100%">
+                    <SectionTitle text="4 · 本地播放"/>
+                    if videoSrc == "" {
+                        <div bg={C_INPUT} border-radius={R_SMALL} corner-style={SQUI} height="240" width="100%" flex-direction="column" align-items="center" justify="center" gap="8">
+                            <span color={C_TEXT2} font-size="26">▶</span>
+                            <span color={C_TEXT2} font-size="12">下载完成后在这里本地播放</span>
+                            <span color={C_TEXT2} font-size="10">不走网页解码，卡顿更少</span>
+                        </div>
+                    }
+                    if videoSrc != "" {
+                        <video ref={BindVideo} src={videoSrc} width="100%" height="240" object-fit="contain" bg={C_INPUT} border-radius={R_SMALL} corner-style={SQUI}/>
+                        <div flex-direction="row" gap="8" align-items="center" width="100%">
+                            {Btn("播放", "primary", VideoPlay)}
+                            {Btn("暂停", "secondary", VideoPause)}
+                            {Btn("重新播放", "secondary", VideoReplay)}
+                        </div>
+                        <span color={C_TEXT2} font-size="10">{videoPath}</span>
+                    }
+                </div>
+            </div>
+        </div>
+    </div>
+}
+
+func main() {
+    Launch(() => <App/>)
+}
