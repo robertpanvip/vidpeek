@@ -40,6 +40,23 @@ const (
 	chunkFailed
 )
 
+// chunkMaxAttempts 是单个分片的最大下载尝试次数（含首次）。
+const chunkMaxAttempts = 5
+
+// chunkTimeout 按块大小给出自适应超时：按最低 100KB/s 估算下载时间，
+// 再留 4 倍余量，钳制到 [20s, 5min]。慢速 CDN 的大块不再被一刀切成 30s 超时。
+func chunkTimeout(size int64) time.Duration {
+	const minRate = 100 << 10 // 100 KB/s 保底速率
+	d := time.Duration(float64(size) / float64(minRate) * float64(time.Second) * 4)
+	if d < 20*time.Second {
+		d = 20 * time.Second
+	}
+	if d > 5*time.Minute {
+		d = 5 * time.Minute
+	}
+	return d
+}
+
 // planChunks 把 [0,total) 按 chunkSize 切片；末块以 total-1 收尾。
 func planChunks(total, chunkSize int64) []rchunk {
 	if total <= 0 {
@@ -135,7 +152,9 @@ func NewRangeBuffer(rawURL string, threads int, opts ...BufferOption) (*RangeBuf
 	}
 	tr := http.DefaultTransport.(*http.Transport).Clone()
 	tr.DisableCompression = true // 压缩破坏 Range 语义
-	b.client = &http.Client{Timeout: 30 * time.Second, Transport: tr}
+	// 不设全局超时：慢源单块可能要数十秒，30s 一刀切会误判失败。
+	// 改用每请求 context 超时（见 chunkTimeout），按块大小与最低速率自适应。
+	b.client = &http.Client{Transport: tr}
 	b.ctx, b.cancel = context.WithCancel(context.Background())
 	b.cond = sync.NewCond(&b.mu)
 	b.jobCond = sync.NewCond(&b.mu)
@@ -266,7 +285,26 @@ func (b *RangeBuffer) worker() {
 		c.scheduled = false
 		b.mu.Unlock()
 
-		data, err := b.fetchChunk(idx)
+		// 失败重试：慢速/抖动源上单块请求可能超时或短暂 5xx，重试而非永久 failed。
+		var data []byte
+		var err error
+		for attempt := 0; attempt < chunkMaxAttempts; attempt++ {
+			if attempt > 0 {
+				// 指数退避：100ms / 200ms / 400ms，且可被 Close 打断。
+				backoff := time.Duration(100<<uint(attempt-1)) * time.Millisecond
+				select {
+				case <-time.After(backoff):
+				case <-b.ctx.Done():
+					b.mu.Lock()
+					b.mu.Unlock()
+					return
+				}
+			}
+			data, err = b.fetchChunk(idx)
+			if err == nil {
+				break
+			}
+		}
 
 		b.mu.Lock()
 		if b.closed {
@@ -292,7 +330,9 @@ func (b *RangeBuffer) worker() {
 func (b *RangeBuffer) fetchChunk(idx int) ([]byte, error) {
 	c := b.chunks[idx]
 	want := int(c.end - c.start + 1)
-	req, _ := http.NewRequestWithContext(b.ctx, http.MethodGet, b.url, nil)
+	reqCtx, cancel := context.WithTimeout(b.ctx, chunkTimeout(int64(want)))
+	defer cancel()
+	req, _ := http.NewRequestWithContext(reqCtx, http.MethodGet, b.url, nil)
 	req.Header.Set("Range", fmt.Sprintf("bytes=%d-%d", c.start, c.end))
 	b.setHeaders(req)
 	resp, err := b.client.Do(req)

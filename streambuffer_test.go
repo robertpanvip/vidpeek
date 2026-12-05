@@ -281,3 +281,55 @@ func TestRangeBufferBufferedGrows(t *testing.T) {
 		t.Fatalf("Size=%d, 期望 %d", rb.Size(), len(data))
 	}
 }
+
+// TestRangeBufferRetryOnFailure 验证：分片下载失败会自动重试，最终仍能读全。
+// 本地服务器对第 0 块前 2 次返回 503，之后正常。
+func TestRangeBufferRetryOnFailure(t *testing.T) {
+	data := testData(64 << 10)
+	var mu sync.Mutex
+	fails := map[int64]int{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		start, end, ok := parseReqRange(r.Header.Get("Range"), int64(len(data)))
+		if !ok {
+			http.Error(w, "bad range", http.StatusRequestedRangeNotSatisfiable)
+			return
+		}
+		mu.Lock()
+		if start == 0 && end > 1024 { // 只对首个数据块计数（探测的 bytes=0-0 放行）
+			fails[start]++
+		}
+		n := fails[start]
+		mu.Unlock()
+		if start == 0 && end > 1024 && n <= 2 { // 首块前两次失败，第三次成功
+			http.Error(w, "transient", http.StatusServiceUnavailable)
+			return
+		}
+		w.Header().Set("Accept-Ranges", "bytes")
+		w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, end, len(data)))
+		w.Header().Set("Content-Length", strconv.FormatInt(end-start+1, 10))
+		w.WriteHeader(http.StatusPartialContent)
+		_, _ = w.Write(data[start : end+1])
+	}))
+	defer srv.Close()
+
+	rb, err := NewRangeBuffer(srv.URL, 2, WithChunkSize(16<<10))
+	if err != nil {
+		t.Fatalf("NewRangeBuffer: %v", err)
+	}
+	defer rb.Close()
+
+	buf := make([]byte, len(data))
+	n, err := rb.ReadAt(buf, 0)
+	if err != nil {
+		t.Fatalf("失败重试后仍报错: %v", err)
+	}
+	if n != len(data) || !bytes.Equal(buf, data) {
+		t.Fatalf("重试后数据不一致: n=%d", n)
+	}
+	mu.Lock()
+	got := fails[0]
+	mu.Unlock()
+	if got < 3 {
+		t.Fatalf("期望至少 3 次尝试（2 失败 + 1 成功），实际 %d", got)
+	}
+}
