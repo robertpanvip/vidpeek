@@ -68,6 +68,18 @@ func ParsePage(pageURL string) ([]sniffer.Entry, error) {
 // EmptyEntries 供 GX 声明 sig 的空切片初值。
 func EmptyEntries() []sniffer.Entry { return []sniffer.Entry{} }
 
+// ParseTitleAsync 抓页面提取剧名（电视剧/视频名称），异步回投 mediaTitle signal。
+// 顶部信息条用它做主标题；失败或无标题时保持为空（GX 侧回退到片源标签）。
+func ParseTitleAsync(raw string) {
+	go func() {
+		title, err := sniffer.FetchTitle(raw, sniffer.Options{Timeout: 12 * time.Second})
+		if err != nil || title == "" {
+			return
+		}
+		_ = signal.Safe(func() { mediaTitle(title) })
+	}()
+}
+
 // ParseAsync 在后台解析页面，解析完把结果写回 GX 声明的包级 signal（同一 package）。
 // signal.Safe 把写操作投递到 UI 线程，满足单线程响应式要求。
 func ParseAsync(raw string) {

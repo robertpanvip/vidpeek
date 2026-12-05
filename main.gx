@@ -37,6 +37,8 @@ sig playDuration = 0.0
 sig episodes = []sniffer.Episode{}
 sig currentEp = 0
 sig epTitle = ""
+// 页面剧名（电视剧/视频名称），异步抓页面 <title> 得到
+sig mediaTitle = ""
 // 当前源格式（决定走普通下载还是 HLS 合并）
 sig cacheKind = "mp4"
 // 窗口逻辑尺寸（bridge 轮询真实窗口，全屏/缩放时驱动 video 自适应）
@@ -83,10 +85,12 @@ func doParse() {
     // 新页面：同步清空旧结果，再并行解析视频源与剧集列表（避免异步完成顺序导致剧集被误清）。
     episodes = []sniffer.Episode{}
     epTitle = ""
+    mediaTitle = ""
     currentEp = 0
     ParseAsync(raw)
-    // 同时解析剧集列表（上一集/下一集）；失败不影响主流程。
+    // 同时解析剧集列表（上一集/下一集）与页面剧名；失败不影响主流程。
     ParseEpisodesAsync(raw)
+    ParseTitleAsync(raw)
 }
 
 func pick(e sniffer.Entry) {
@@ -281,7 +285,7 @@ func Stage(props scene.Props) *scene.Instance {
         // 1) 顶部信息条
         <div padding="16 20" flex-direction="row" align-items="flex-start" justify-content="space-between" width="100%" gap="12">
             <div flex-direction="column" gap="4" overflow="hidden">
-                <span color={C_TEXT} font-size="26" weight="bold" letter-spacing="-0.4" overflow="hidden" white-space="nowrap">{PickStr(epTitle != "", epTitle, PickStr(selectedLabel == "", "VidPeek 影院", selectedLabel))}</span>
+                <span color={C_TEXT} font-size="26" weight="bold" letter-spacing="-0.4" overflow="hidden" white-space="nowrap">{PickStr(mediaTitle != "", mediaTitle, PickStr(epTitle != "", epTitle, PickStr(selectedLabel == "", "VidPeek 影院", selectedLabel)))}</span>
                 <span color={C_TEXT2} font-size="11" overflow="hidden" white-space="nowrap">{PickStr(len(episodes) > 0, PickStr(epTitle == "", "共 " + fmt.sprint(len(episodes)) + " 集 · 可选集数观看", "第 " + fmt.sprint(currentEp + 1) + " / " + fmt.sprint(len(episodes)) + " 集 · " + selectedFmt), PickStr(selectedLabel == "", "粘贴网页地址 · 解析 · 本地流畅播放", "本地影院 · " + selectedFmt))}</span>
             </div>
             if selectedLabel != "" {
@@ -295,13 +299,7 @@ func Stage(props scene.Props) *scene.Instance {
         // 2) 画面区（flex:1，撑满中部）
         <div flex="1" width="100%" flex-direction="column" align-items="center" justify-content="center" gap="14">
             if videoSrc != "" {
-                <div width={fmt.sprint(videoW)} height={fmt.sprint(videoH)} position="relative" bg="#000000" overflow="hidden">
-                    <video ref={BindVideo} src={videoSrc} playing={playing} autoplay="true" width={fmt.sprint(videoW)} height={fmt.sprint(videoH)} object-fit="contain" bg="#000000"/>
-                    <div position="absolute" left="0" top="0" width="100%" padding="16 18 30" bg="linear-gradient(180deg, #000000b8 0%, #00000066 55%, #00000000 100%)" flex-direction="column" gap="4" pointer-events="none">
-                        <span color="#ffffff" font-size="19" weight="bold" letter-spacing="-0.3" overflow="hidden" white-space="nowrap">{VideoOverlayTitle(epTitle, selectedLabel)}</span>
-                        <span color="#ffffffcc" font-size="12" overflow="hidden" white-space="nowrap">{VideoOverlaySubtitle(currentEp, len(episodes), selectedFmt)}</span>
-                    </div>
-                </div>
+                <video ref={BindVideo} src={videoSrc} playing={playing} autoplay="true" width={fmt.sprint(videoW)} height={fmt.sprint(videoH)} object-fit="contain" bg="#000000"/>
             }
             if videoSrc == "" {
                 <div bg="#ffffff0f" border={C_GLASS_EDGE} border-width="1" width="76" height="76" border-radius="999" flex-direction="column" align-items="center" justify-content="center" box-shadow="0 10px 34px 2px rgba(0,0,0,0.4)">
@@ -374,6 +372,7 @@ func App(props scene.Props) *scene.Instance {
         currentEp = 2
         epTitle = "第3集"
         selectedLabel = "第3集"
+        mediaTitle = "牧神记"
         dlState = "running"
         dlPercent = 62
         dlSpeed = "8.4 MB/s"
