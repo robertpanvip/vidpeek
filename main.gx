@@ -164,11 +164,18 @@ func doCache() {
     dlPercent = 0
     dlSpeed = "—"
     dlBytes = "准备中…"
-    let dest = PickStr(cacheKind == "m3u8", HlsDestFor(selectedURL), DestFor(selectedURL))
+    let dest = PickStr(cacheKind == "m3u8", HlsDestFor(selectedURL), PickStr(cacheKind == "mpd", DashDestFor(selectedURL), DestFor(selectedURL)))
     videoPath = dest
     if cacheKind == "m3u8" {
         dlBytes = "解析 HLS 播放列表…"
         StartHLSFetch(selectedURL, dest, threads, func(p FetchProgress) {
+            Signal.safe(() => applyFetch(p, dest))
+        })
+        return
+    }
+    if cacheKind == "mpd" {
+        dlBytes = "解析 DASH MPD…"
+        StartDASHFetch(selectedURL, dest, threads, func(p FetchProgress) {
             Signal.safe(() => applyFetch(p, dest))
         })
         return
@@ -185,8 +192,8 @@ func doPlay() {
     }
     if videoSrc == "" {
         // 直链：走本地多段缓冲代理，边下边播 + 多线程预取 + 可 seek。
-        // m3u8 不是单文件 Range 源，交给 HLS 链路合并后播放。
-        if cacheKind == "m3u8" {
+        // m3u8 / mpd 不是单文件 Range 源，交给 HLS/DASH 链路合并后播放。
+        if cacheKind == "m3u8" || cacheKind == "mpd" {
             videoSrc = selectedURL
         } else {
             let proxied = StartStreamProxy(selectedURL, threads)
@@ -230,7 +237,7 @@ func SourceRow(props scene.Props) *scene.Instance {
     let chosen = e.URL == selectedURL
     let bg = PickStr(chosen, C_ACCENT_DIM, C_SURFACE)
     let edge = PickStr(chosen, C_ACCENT + "80", C_LINE)
-    let fmtC = PickStr(e.format == "m3u8", C_ORANGE, C_ACCENT)
+    let fmtC = PickStr(e.format == "m3u8" || e.format == "mpd", C_ORANGE, C_ACCENT)
     let fmtUpper = strings.toUpper(e.format)
     let dot = PickStr(chosen, C_ACCENT, C_TEXT3)
     return <div gx-role="button" onClick={() => pick(e)} bg={bg} border={edge} border-width="1" border-radius={R_CARD} corner-style={SQUI} padding="10" flex-direction="row" align-items="center" gap="10" width="100%">
@@ -445,7 +452,7 @@ func App(props scene.Props) *scene.Instance {
                         <div bg={C_SURFACE} border-radius={R_CARD} corner-style={SQUI} padding="16" flex-direction="column" gap="7" width="100%">
                             {Ico("link", "22", C_TEXT3)}
                             <span color={C_TEXT} font-size="12" weight="bold">还没有片源</span>
-                            <span color={C_TEXT2} font-size="11">粘贴文章/视频页地址点「解析」，或直接粘贴 .mp4 / .m3u8 直链。</span>
+                            <span color={C_TEXT2} font-size="11">粘贴文章/视频页地址点「解析」，或直接粘贴 .mp4 / .m3u8 / .mpd 直链。</span>
                         </div>
                     }
                     <For each={candidates} key={(e sniffer.Entry) => e.URL}>{(e sniffer.Entry) => <SourceRow entry={e}/>}</For>

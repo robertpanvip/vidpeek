@@ -14,6 +14,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/robertpanvip/vidpeek/sniffer"
 )
 
 func makePayload(n int) []byte {
@@ -135,4 +137,62 @@ func TestEndToEndParseAndDownload(t *testing.T) {
 	}
 	_ = io.Discard
 	t.Logf("端到端通过：解析 %d 个源，8 线程下载 %d 字节，落盘 %s", len(entries), len(got), dest)
+}
+
+// TestGlobalCookieReachesDownload 验证全局 Cookie 贯通到多线程下载链路。
+func TestGlobalCookieReachesDownload(t *testing.T) {
+	sniffer.ClearGlobalHeaders()
+	defer sniffer.ClearGlobalHeaders()
+	sniffer.SetCookie("dl=required")
+
+	data := makePayload(200 << 10)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Cookie") != "dl=required" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		w.Header().Set("Accept-Ranges", "bytes")
+		start, end := 0, len(data)-1
+		if rng := r.Header.Get("Range"); rng != "" {
+			var s, e int
+			if _, err := fmt.Sscanf(rng, "bytes=%d-%d", &s, &e); err == nil {
+				start, end = s, e
+			}
+		}
+		if end >= len(data) {
+			end = len(data) - 1
+		}
+		if start > end {
+			w.WriteHeader(http.StatusRequestedRangeNotSatisfiable)
+			return
+		}
+		w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, end, len(data)))
+		w.Header().Set("Content-Length", fmt.Sprint(end-start+1))
+		w.WriteHeader(http.StatusPartialContent)
+		_, _ = w.Write(data[start : end+1])
+	}))
+	defer srv.Close()
+
+	dest := filepath.Join(t.TempDir(), "out.mp4")
+	done := make(chan string, 8)
+	StartFetch(srv.URL+"/movie.mp4", dest, 4, func(p FetchProgress) {
+		if p.State == "done" || p.State == "error" {
+			select {
+			case done <- p.State:
+			default:
+			}
+		}
+	})
+	select {
+	case state := <-done:
+		if state != "done" {
+			t.Fatalf("下载状态=%s（全局 Cookie 未贯通到下载？）", state)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("下载超时")
+	}
+	got, err := os.ReadFile(dest)
+	if err != nil || !bytes.Equal(got, data) {
+		t.Fatalf("落盘数据不一致: err=%v len=%d", err, len(got))
+	}
 }

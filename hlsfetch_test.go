@@ -14,6 +14,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/robertpanvip/vidpeek/sniffer"
 )
 
 func requireFFmpeg(t *testing.T) string {
@@ -203,4 +205,31 @@ func TestHlsDestFor(t *testing.T) {
 		t.Fatalf("路径不应含查询串: %s", got)
 	}
 	_ = fmt.Sprintf // 保持 fmt 引用（供日志扩展）
+}
+
+// TestGlobalCookieReachesHLSPlaylist 验证全局 Cookie 贯通到 HLS playlist 请求：
+// 服务器要求 Cookie，否则拒绝；ResolveHLS 应带上全局 Cookie 成功解析。
+func TestGlobalCookieReachesHLSPlaylist(t *testing.T) {
+	sniffer.ClearGlobalHeaders()
+	defer sniffer.ClearGlobalHeaders()
+	sniffer.SetCookie("hls=required")
+
+	playlist := "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:4\n#EXTINF:4.0,\nseg0.ts\n#EXT-X-ENDLIST\n"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Cookie") != "hls=required" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		w.Header().Set("Content-Type", "application/vnd.apple.mpegurl")
+		_, _ = w.Write([]byte(playlist))
+	}))
+	defer srv.Close()
+
+	res, err := ResolveHLS(srv.URL+"/index.m3u8", 3*time.Second)
+	if err != nil {
+		t.Fatalf("ResolveHLS 未带全局 Cookie: %v", err)
+	}
+	if len(res.Playlist.Segments) != 1 || !strings.HasSuffix(res.Playlist.Segments[0].URI, "seg0.ts") {
+		t.Fatalf("解析结果不符: %+v", res.Playlist)
+	}
 }

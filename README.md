@@ -79,7 +79,7 @@ bash build.sh          # gox build main.gx → main.go，再 go build → ./vidp
 ## 支持范围与边界
 
 - 解析：`http(s)` 页面里的 `<video src>`、`<source src>`、`<a href>` 及内嵌 JS/JSON 里的
-  mp4/m4v/webm/mov/m3u8 直链；相对地址自动绝对化、HTML 实体解码、去重排序。
+  mp4/m4v/webm/mov/m3u8/mpd 直链；相对地址自动绝对化、HTML 实体解码、去重排序。
 - 链接：`thunder://` / `magnet:` / `ed2k://` 可由 `runtime/download.ResolveURL` 还原，
   其中 magnet/ed2k 只解析出哈希、需外部 P2P 下载器（aria2），本工具不做 P2P 下载。
 - m3u8/HLS：完整支持。解析 master 选最高码率变体 → 并发下载所有分片与 AES-128 密钥 →
@@ -101,9 +101,18 @@ bash build.sh          # gox build main.gx → main.go，再 go build → ./vidp
   - 可用 `GX_SNIFF_BROWSER=1` 强制开启兜底。
 - 播放：本地 mp4/webm/mov 走 Rust 后端 ffmpeg 解码；需系统安装 ffmpeg（按 `FFMPEG_PATH`/`PATH` 探测）。
 
-## 后续可选增强
+## 增强能力与后续计划
 
-1. 站点登录态：把浏览器 Cookie 通过 `Options.Header` 注入下载与 HLS 请求（当前已预留 Header 注入）。
-2. 剧集自动嗅探：从 og:video / JSON-LD / 页面内嵌播放列表里发现更多集数规律。
-3. DASH/MPD 支持（ffmpeg 同样能合并）。
-4. Web 端复用：用 `download.Sink` + StreamSaver 做浏览器落盘版本（CORS 取决于站点）。
+已完成的增强：
+
+1. **站点登录态**：全局请求头注册表贯通 sniffer 抓取、多线程下载、多段缓冲播放与 HLS/DASH 分片下载。
+   设置 `GX_COOKIE="a=1; b=2"` 环境变量，或 Go 侧调 `sniffer.SetCookie(...)` / `LoadCookiesFromFile(path)`
+   导入 Netscape 格式 Cookie 文件；也支持 `SetGlobalHeader("Authorization", ...)` 等任意头。
+2. **剧集自动嗅探**：除 `<a>` 锚文本与 JSON 对象外，还支持 JSON-LD（`TVSeries.episode` / `episodeNumber`）、
+   `og:video` + `og:title`、页面内嵌播放列表（`{src|url:"xx.m3u8"}`）发现集数，统一去重排序。
+3. **DASH/MPD**：识别 `.mpd` 直链，解析 SegmentTemplate（`$Number$`/`$Number%05d$`）/SegmentList，
+   选最高码率轨道，并发下载 init + 分片后经 ffmpeg 合并为本地 mp4（与 HLS 链路同构）。
+
+后续计划：
+
+- Web 端复用：用 `download.Sink` + StreamSaver 做浏览器落盘版本（CORS 取决于站点，需另建 Web 平台）。

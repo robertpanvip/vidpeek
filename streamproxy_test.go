@@ -7,9 +7,12 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"os/exec"
 	"strings"
 	"testing"
+
+	"github.com/robertpanvip/vidpeek/sniffer"
 )
 
 func httpGetRange(t *testing.T, url, rangeHdr string) (*http.Response, []byte) {
@@ -143,5 +146,47 @@ func TestStreamProxyFFprobe(t *testing.T) {
 		if strings.Contains(msg, "connection") || strings.Contains(msg, "protocol") || strings.Contains(msg, "404") {
 			t.Fatalf("ffprobe 连代理失败: %v | %s", err, out)
 		}
+	}
+}
+
+// TestGlobalCookieReachesStreamProxy 验证全局 Cookie 贯通到播放缓冲代理：
+// 源服务器要求特定 Cookie，否则拒绝；设置全局 Cookie 后 StartStreamProxy 应能建立并读到数据。
+func TestGlobalCookieReachesStreamProxy(t *testing.T) {
+	sniffer.ClearGlobalHeaders()
+	defer sniffer.ClearGlobalHeaders()
+	sniffer.SetCookie("session=need-this")
+
+	data := testData(32 << 10)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Cookie") != "session=need-this" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		w.Header().Set("Accept-Ranges", "bytes")
+		start, end, ok := parseReqRange(r.Header.Get("Range"), int64(len(data)))
+		if r.Method == http.MethodHead || r.Header.Get("Range") == "" {
+			w.Header().Set("Content-Length", fmt.Sprint(len(data)))
+			return
+		}
+		if !ok {
+			w.WriteHeader(http.StatusRequestedRangeNotSatisfiable)
+			return
+		}
+		w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, end, len(data)))
+		w.Header().Set("Content-Length", fmt.Sprint(end-start+1))
+		w.WriteHeader(http.StatusPartialContent)
+		_, _ = w.Write(data[start : end+1])
+	}))
+	defer srv.Close()
+
+	proxyURL := StartStreamProxy(srv.URL, 2)
+	if proxyURL == "" {
+		t.Fatal("带全局 Cookie 时 StartStreamProxy 不应失败")
+	}
+	defer CloseStreamProxy()
+
+	resp, body := httpGetRange(t, proxyURL, "")
+	if resp.StatusCode != http.StatusOK || !bytes.Equal(body, data) {
+		t.Fatalf("代理读回数据不一致: status=%d len=%d", resp.StatusCode, len(body))
 	}
 }

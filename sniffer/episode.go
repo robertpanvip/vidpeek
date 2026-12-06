@@ -49,11 +49,19 @@ func ExtractEpisodes(htmlText, baseURL string) []Episode {
 	}
 	seen := map[string]Episode{}
 
-	add := func(rawURL, title string) {
+	// addCandidate 支持增强来源显式指定集数（forcedIdx>0），否则从标题/URL 推断。
+	addCandidate := func(rawURL, title string, forcedIdx int) {
 		rawURL = strings.TrimSpace(html.UnescapeString(rawURL))
 		title = strings.TrimSpace(html.UnescapeString(tagRe.ReplaceAllString(title, "")))
-		idx, ok := episodeNumber(title)
-		if !ok {
+		idx := forcedIdx
+		if idx <= 0 {
+			if n, ok := episodeNumber(title); ok {
+				idx = n
+			} else {
+				idx = indexFromURL(rawURL)
+			}
+		}
+		if idx <= 0 {
 			return
 		}
 		abs := absolute(base, rawURL)
@@ -79,6 +87,9 @@ func ExtractEpisodes(htmlText, baseURL string) []Episode {
 		}
 		seen[abs] = Episode{Title: name, URL: abs, Index: idx, IsDirect: isDirect, Format: fmtName}
 	}
+	add := func(rawURL, title string) {
+		addCandidate(rawURL, title, 0)
+	}
 
 	// 1) <a> 锚文本带集数。
 	for _, m := range anchorRe.FindAllStringSubmatch(htmlText, -1) {
@@ -87,6 +98,10 @@ func ExtractEpisodes(htmlText, baseURL string) []Episode {
 	// 2) JS/JSON: {title:"第N集",url:"..."}
 	for _, m := range jsonEpRe.FindAllStringSubmatch(htmlText, -1) {
 		add(m[2], m[1])
+	}
+	// 3) 增强来源：JSON-LD / og:video / 内嵌播放列表（与上面结果按 URL 去重）。
+	for _, c := range extractEnhancedCandidates(htmlText) {
+		addCandidate(c.url, c.title, c.forcedIdx)
 	}
 
 	out := make([]Episode, 0, len(seen))

@@ -204,6 +204,18 @@ func StartHLSFetch(raw, dest string, threads int, cb func(FetchProgress)) {
 	FetchHLS(raw, dest, threads, cb)
 }
 
+// DashDestFor 为 MPD URL 生成本地 mp4 落盘路径（复用 HLS 命名逻辑）。
+func DashDestFor(raw string) string {
+	dir := DownloadDir()
+	_ = os.MkdirAll(dir, 0o755)
+	return filepath.Join(dir, dashLocalName(raw))
+}
+
+// StartDASHFetch 走 DASH/MPD 并发下载 + ffmpeg 合并链路。
+func StartDASHFetch(raw, dest string, threads int, cb func(FetchProgress)) {
+	FetchDASH(raw, dest, threads, cb)
+}
+
 // PickStr 供 GX 代替三元表达式（GX 不支持 ?:）。
 func PickStr(cond bool, a, b string) string {
 	if cond {
@@ -300,7 +312,9 @@ func StartStreamProxy(raw string, threads int) string {
 	if raw == "" {
 		return ""
 	}
-	buf, err := NewRangeBuffer(raw, threads, WithChunkSize(1<<20), WithLookahead(8))
+	buf, err := NewRangeBuffer(raw, threads,
+		WithChunkSize(1<<20), WithLookahead(8),
+		WithHeader(sniffer.GlobalHeaders()))
 	if err != nil {
 		return ""
 	}
@@ -370,6 +384,7 @@ func StartFetch(raw, dest string, threads int, cb func(FetchProgress)) {
 		URL:     raw,
 		Dest:    dest,
 		Threads: threads,
+		Header:  sniffer.GlobalHeaders(),
 		OnProgress: func(p download.Progress) {
 			cb(FetchProgress{
 				Percent:    p.Percent,

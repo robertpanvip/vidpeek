@@ -45,7 +45,8 @@ func ResolveHLS(m3u8URL string, timeout time.Duration) (HLSResult, error) {
 		timeout = 12 * time.Second
 	}
 	client := &http.Client{Timeout: timeout}
-	text, finalURL, err := fetchText(client, m3u8URL)
+	headers := sniffer.GlobalHeaders()
+	text, finalURL, err := fetchText(client, m3u8URL, headers)
 	if err != nil {
 		return HLSResult{}, err
 	}
@@ -58,7 +59,7 @@ func ResolveHLS(m3u8URL string, timeout time.Duration) (HLSResult, error) {
 		if !ok {
 			return HLSResult{}, fmt.Errorf("master 无可用码率变体: %s", m3u8URL)
 		}
-		text, finalURL, err = fetchText(client, best.URL)
+		text, finalURL, err = fetchText(client, best.URL, headers)
 		if err != nil {
 			return HLSResult{}, err
 		}
@@ -70,12 +71,15 @@ func ResolveHLS(m3u8URL string, timeout time.Duration) (HLSResult, error) {
 	return HLSResult{MediaURL: finalURL, MediaText: text, Playlist: pl}, nil
 }
 
-func fetchText(client *http.Client, rawURL string) (string, string, error) {
+func fetchText(client *http.Client, rawURL string, headers map[string]string) (string, string, error) {
 	req, err := http.NewRequest(http.MethodGet, rawURL, nil)
 	if err != nil {
 		return "", "", fmt.Errorf("构造请求失败: %w", err)
 	}
 	req.Header.Set("User-Agent", hlsUA)
+	for k, v := range headers {
+		req.Header.Set(k, v)
+	}
 	resp, err := client.Do(req)
 	if err != nil {
 		return "", "", fmt.Errorf("抓取 %q 失败: %w", rawURL, err)
@@ -173,13 +177,14 @@ func FetchHLS(m3u8URL, dest string, threads int, cb func(FetchProgress)) {
 	sema := make(chan struct{}, threads)
 	var wg sync.WaitGroup
 	client := &http.Client{Timeout: 30 * time.Second}
+	headers := sniffer.GlobalHeaders()
 	for _, it := range items {
 		wg.Add(1)
 		go func(it dlItem) {
 			defer wg.Done()
 			sema <- struct{}{}
 			defer func() { <-sema }()
-			if err := downloadToFile(client, it.url, it.localAbs); err != nil {
+			if err := downloadToFile(client, it.url, it.localAbs, headers); err != nil {
 				firstErr.CompareAndSwap(nil, err)
 			}
 			n := atomic.AddInt64(&done, 1)
@@ -289,12 +294,15 @@ func rewritePlaylist(text, mediaURL string, keyMap, segMap map[string]string, de
 	return os.WriteFile(dest, []byte(strings.Join(out, "\n")), 0o644)
 }
 
-func downloadToFile(client *http.Client, rawURL, dest string) error {
+func downloadToFile(client *http.Client, rawURL, dest string, headers map[string]string) error {
 	req, err := http.NewRequest(http.MethodGet, rawURL, nil)
 	if err != nil {
 		return err
 	}
 	req.Header.Set("User-Agent", hlsUA)
+	for k, v := range headers {
+		req.Header.Set(k, v)
+	}
 	resp, err := client.Do(req)
 	if err != nil {
 		return err
