@@ -16,8 +16,12 @@ GOX="${GOX_BIN:-/tmp/gox}"
 # 2) 转译 GX 源码（main.gx → main.go）
 "$GOX" build main.gx -o main.go
 
-# 3) 编译桌面可执行文件
-go build -o vidpeek .
+# 3) 编译桌面可执行文件。
+#    -s -w 去掉 DWARF 调试段与符号表：Rust 静态库（LTO fat）会把 .debug_* 带进
+#    最终 ELF，导致二进制 35MB→26MB；冷启动首次从磁盘加载代码页的开销随之下降。
+#    注意：不用 UPX 压缩——实测虽能把 26MB→9.5MB、冷启动再降约 10%，但运行时
+#    解压让热启动从 ~290ms 恶化到 ~880ms（3×），日常重复打开更吃亏，故舍弃。
+go build -ldflags="-s -w" -o vidpeek .
 
-echo "构建完成：./vidpeek"
+echo "构建完成：./vidpeek ($(du -h vidpeek | cut -f1))"
 echo "运行：./vidpeek  |  离屏截图：./vidpeek -offscreen -out ."

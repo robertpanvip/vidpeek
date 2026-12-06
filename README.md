@@ -54,6 +54,19 @@ bash build.sh          # gox build main.gx → main.go，再 go build → ./vidp
 自定义下载目录：`GX_DOWNLOAD_DIR=/path ./vidpeek`（默认 `~/Videos/VidPeek`）。
 编译需 Go 1.27.4（`GOTOOLCHAIN=auto GOSUMDB=sum.golang.org`）。
 
+### 冷启动
+
+`build.sh` 用 `go build -ldflags="-s -w"` 去除 DWARF 调试段与符号表——Rust 静态库
+（LTO fat）会把 `.debug_*` 带进最终 ELF，导致二进制 35MB→26MB。冷启动时首次从磁盘
+加载代码页的开销随之下降（清 page cache 的极端条件下实测约 2.9s→2.6s，热启动仍 ~290ms）。
+诊断方法：`GX_BOOT_PROFILE=1 ./vidpeek` 打印启动各阶段耗时（Go 侧 `[boot-go]`、Rust 侧
+`[boot]`，默认零开销）。
+
+实测结论：冷启动大头是**首次从磁盘加载可执行文件代码页**，而非 shader 编译——
+冷态 shader 管线编译仅约 25ms、Rust 初始化约 418ms（热态 32ms）。不用 UPX 压缩：
+虽能把 26MB→9.5MB、冷启动再降约 10%，但运行时解压让热启动从 ~290ms 恶化到 ~880ms
+（3×），日常重复打开更吃亏。
+
 ## 使用
 
 1. 从浏览器复制网页地址，粘到右侧输入框，点「解析」；也可直接粘贴 `.mp4` / `.m3u8` 直链。

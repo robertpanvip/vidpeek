@@ -638,8 +638,16 @@ func ProgressBar(pct func() int, label func() string) *scene.Instance {
 	})
 }
 
+// bootMark 冷启动阶段计时：仅当 GX_BOOT_PROFILE 设置时打印（默认零开销）。
+func bootMark(label string, since time.Time) {
+	if os.Getenv("GX_BOOT_PROFILE") != "" {
+		fmt.Fprintf(os.Stderr, "[boot-go] %s: %.2fms\n", label, float64(time.Since(since).Microseconds())/1000)
+	}
+}
+
 // Launch 是 GX main 调用的唯一入口：解析 -offscreen 分支，否则装配 Rust 后端并跑主循环。
 func Launch(build func() any) {
+	bootT0 := time.Now()
 	offscreen := flag.Bool("offscreen", false, "离屏渲染真实场景树并输出截图")
 	outDir := flag.String("out", ".", "离屏输出目录")
 	flag.Parse()
@@ -652,13 +660,16 @@ func Launch(build func() any) {
 		return
 	}
 
+	bootMark("go_to_launch", bootT0)
 	handle := app.Use(rb.NewBackend())
+	bootMark("app_use_backend", bootT0)
 	appWin, err := handle.Render(build, app.WindowConfig{
 		Title: "VidPeek · 网页视频本地影院", Width: 1180, Height: 780,
 	})
 	if err != nil {
 		panic(err)
 	}
+	bootMark("window_render(first_frame)", bootT0)
 	defer handle.Close()
 
 	win := handle.WindowOf(appWin).(*rb.Window)
