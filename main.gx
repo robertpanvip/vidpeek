@@ -39,6 +39,9 @@ sig currentEp = 0
 sig epTitle = ""
 // 页面剧名（电视剧/视频名称），异步抓页面 <title> 得到
 sig mediaTitle = ""
+// 本机 Chrome Cookie 自动同步状态
+sig cookieMsg = ""
+sig cookieCount = 0
 // 当前源格式（决定走普通下载还是 HLS 合并）
 sig cacheKind = "mp4"
 // 窗口逻辑尺寸（bridge 轮询真实窗口，全屏/缩放时驱动 video 自适应）
@@ -87,10 +90,24 @@ func doParse() {
     epTitle = ""
     mediaTitle = ""
     currentEp = 0
-    ParseAsync(raw)
+    cookieCount = 0
+    cookieMsg = "正在从 Chrome 同步站点 Cookie…"
+    ParseAsync(raw) // Cookie 同步在 ParseAsync 内部先于解析完成，保证解析带登录态
     // 同时解析剧集列表（上一集/下一集）与页面剧名；失败不影响主流程。
     ParseEpisodesAsync(raw)
     ParseTitleAsync(raw)
+}
+
+// doSyncCookie 手动重新从 Chrome 同步当前地址的站点 Cookie。
+func doSyncCookie() {
+    let raw = pageURL
+    if raw == "" {
+        cookieMsg = "请先粘贴网页地址"
+        cookieCount = 0
+        return
+    }
+    cookieMsg = "正在从 Chrome 同步站点 Cookie…"
+    SyncChromeCookiesAsync(raw)
 }
 
 func pick(e sniffer.Entry) {
@@ -437,7 +454,16 @@ func App(props scene.Props) *scene.Instance {
                         {Ico("link", "14", "#ffffff")}
                         <span color="#ffffff" font-size="12" weight="bold">解析</span>
                     </div>
+                    <div gx-role="button" onClick={doSyncCookie} bg={C_SURFACE_2} height="34" border-radius="999" flex-direction="row" align-items="center" justify-content="center" gap="5" padding="0 10">
+                        {Ico("lock", "13", C_ACCENT)}
+                        <span color={C_TEXT} font-size="11" weight="bold">同步 Cookie</span>
+                    </div>
                     <MiniStatus kind={parseKind} msg={parseText}/>
+                </div>
+
+                <div flex-direction="row" align-items="center" gap="6" width="100%">
+                    {Ico("lock", "12", PickStr(cookieCount > 0, C_GREEN, C_TEXT3))}
+                    <span color={PickStr(cookieCount > 0, C_GREEN, C_TEXT3)} font-size="10" overflow="hidden" white-space="nowrap">{cookieMsg}</span>
                 </div>
 
                 <div height="1" bg={C_LINE} width="100%"/>

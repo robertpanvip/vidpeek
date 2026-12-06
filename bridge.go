@@ -68,6 +68,35 @@ func ParsePage(pageURL string) ([]sniffer.Entry, error) {
 // EmptyEntries 供 GX 声明 sig 的空切片初值。
 func EmptyEntries() []sniffer.Entry { return []sniffer.Entry{} }
 
+// ---- Chrome Cookie 自动同步 ----
+
+// SyncChromeCookiesAsync 在后台从本机 Chrome/Edge/Chromium 读取当前页面域名的 Cookie，
+// 命中后注入全局 Header（贯通解析/下载/缓冲/HLS/DASH），回投状态给 UI。
+// 解析页面时自动调用；也支持用户手动触发。任何失败都安全降级，不影响主流程。
+func SyncChromeCookiesAsync(raw string) {
+	go func() {
+		res, err := sniffer.SyncChromeCookies(raw)
+		msg := ""
+		if err != nil {
+			msg = "Cookie 同步失败：" + err.Error()
+		} else {
+			msg = fmt.Sprintf("已从 Chrome 同步 %d 个 Cookie（%s）", res.Count, res.Domain)
+			if res.Count == 0 && len(res.Warnings) > 0 {
+				msg = "Chrome Cookie：" + res.Warnings[0]
+			} else if len(res.Warnings) > 0 {
+				msg += " · " + res.Warnings[0]
+			}
+		}
+		_ = signal.Safe(func() {
+			cookieMsg(msg)
+			cookieCount(res.Count)
+		})
+	}()
+}
+
+// EmptyWarnings 供 GX 声明 sig 的空切片初值（预留给 Cookie 警告展示）。
+func EmptyWarnings() []string { return []string{} }
+
 // ParseTitleAsync 抓页面提取剧名（电视剧/视频名称），异步回投 mediaTitle signal。
 // 顶部信息条用它做主标题；失败或无标题时保持为空（GX 侧回退到片源标签）。
 func ParseTitleAsync(raw string) {
@@ -87,6 +116,25 @@ func ParseAsync(raw string) {
 	parseMsg("正在解析…")
 	parseErr("")
 	go func() {
+		// 先同步本机 Chrome Cookie（本地 SQLite 读取，通常几十毫秒），
+		// 确保后续 sniffer/下载请求都带上登录态；再开始解析。
+		cookieResult, cookieErr := sniffer.SyncChromeCookies(raw)
+		cookieMsgText := ""
+		if cookieErr != nil {
+			cookieMsgText = "Cookie 同步失败：" + cookieErr.Error()
+		} else {
+			cookieMsgText = fmt.Sprintf("已从 Chrome 同步 %d 个 Cookie（%s）", cookieResult.Count, cookieResult.Domain)
+			if cookieResult.Count == 0 && len(cookieResult.Warnings) > 0 {
+				cookieMsgText = "Chrome Cookie：" + cookieResult.Warnings[0]
+			} else if len(cookieResult.Warnings) > 0 {
+				cookieMsgText += " · " + cookieResult.Warnings[0]
+			}
+		}
+		_ = signal.Safe(func() {
+			cookieMsg(cookieMsgText)
+			cookieCount(cookieResult.Count)
+		})
+
 		entries, err := ParsePage(raw)
 		_ = signal.Safe(func() {
 			parsing(false)

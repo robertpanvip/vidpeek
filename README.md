@@ -106,8 +106,15 @@ bash build.sh          # gox build main.gx → main.go，再 go build → ./vidp
 已完成的增强：
 
 1. **站点登录态**：全局请求头注册表贯通 sniffer 抓取、多线程下载、多段缓冲播放与 HLS/DASH 分片下载。
-   设置 `GX_COOKIE="a=1; b=2"` 环境变量，或 Go 侧调 `sniffer.SetCookie(...)` / `LoadCookiesFromFile(path)`
-   导入 Netscape 格式 Cookie 文件；也支持 `SetGlobalHeader("Authorization", ...)` 等任意头。
+   - **自动同步 Chrome Cookie**（推荐）：粘贴网页地址点「解析」时，自动从本机 Chrome/Edge/Chromium
+     读取该站点 Cookie 并注入（只读本地 SQLite，不联网不上传）。也可点片源栏的「同步 Cookie」按钮手动刷新。
+     支持多 profile（Default / Profile N）合并去重，Windows 用 DPAPI、macOS 用 Keychain、Linux 用固定口令派生密钥。
+     可用 `GX_CHROME_USER_DATA` 指定自定义 User Data 目录。
+     > Chrome 127+ 的 App-Bound Encryption（v20/APPB）把主密钥锁在浏览器进程内，普通进程无法解，
+     > 会自动跳过并提示改用「从文件导入 Cookie」（见下）。
+   - 手动方式：设置 `GX_COOKIE="a=1; b=2"` 环境变量，或 Go 侧调 `sniffer.SetCookie(...)` /
+     `sniffer.LoadCookiesFromFile(path)` 导入 Netscape 格式 Cookie 文件；也支持
+     `SetGlobalHeader("Authorization", ...)` 等任意头。
 2. **剧集自动嗅探**：除 `<a>` 锚文本与 JSON 对象外，还支持 JSON-LD（`TVSeries.episode` / `episodeNumber`）、
    `og:video` + `og:title`、页面内嵌播放列表（`{src|url:"xx.m3u8"}`）发现集数，统一去重排序。
 3. **DASH/MPD**：识别 `.mpd` 直链，解析 SegmentTemplate（`$Number$`/`$Number%05d$`）/SegmentList，
