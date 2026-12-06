@@ -31,6 +31,14 @@ type rchunk struct {
 	data       []byte
 	err        error
 	scheduled  bool
+	urgent     bool // 播放指针所在/即将读的块，绝对优先于后台预取
+	loadingID  uint64 // 本次下载的序号，用于识别被抢占取消的旧请求
+}
+
+// chunkPriority 决定取块顺序：紧急播放块 > 预取块。
+type chunkPriority struct {
+	idx    int
+	urgent bool
 }
 
 const (
@@ -116,11 +124,17 @@ type RangeBuffer struct {
 	lookahead int
 	chunks    []rchunk
 
-	mu      sync.Mutex
-	cond    *sync.Cond // 数据就绪 / 顺序流到达
-	jobCond *sync.Cond // 任务入队
-	jobs    []int
-	closed  bool
+	mu       sync.Mutex
+	cond     *sync.Cond // 数据就绪 / 顺序流到达
+	jobCond  *sync.Cond // 任务入队
+	urgent   []int      // 播放指针紧急队列（绝对优先）
+	jobs     []int      // 后台预取队列
+	closed   bool
+
+	loading    map[int]context.CancelFunc // 正在下载的块 idx -> 取消函数（供抢占）
+	loadSeq    uint64                     // 自增下载序号
+	playCursor int                        // 当前播放指针所在块（-1 表示未知）
+	workers    int                        // 下载 worker 数量（判断是否有空闲 worker）
 
 	buffered int64 // 已下载字节累计
 
@@ -136,10 +150,12 @@ type RangeBuffer struct {
 // NewRangeBuffer 探测远端并启动预取 worker。
 func NewRangeBuffer(rawURL string, threads int, opts ...BufferOption) (*RangeBuffer, error) {
 	b := &RangeBuffer{
-		url:       rawURL,
-		chunkSize: 1 << 20, // 默认 1MB/段
-		lookahead: 6,
-		seqBuf:    &bytes.Buffer{},
+		url:        rawURL,
+		chunkSize:  1 << 20, // 默认 1MB/段
+		lookahead:  6,
+		seqBuf:     &bytes.Buffer{},
+		loading:    make(map[int]context.CancelFunc),
+		playCursor: -1,
 	}
 	for _, o := range opts {
 		o(b)
@@ -175,6 +191,7 @@ func NewRangeBuffer(rawURL string, threads int, opts ...BufferOption) (*RangeBuf
 		b.wg.Add(1)
 		go b.seqWorker()
 	} else {
+		b.workers = threads
 		for i := 0; i < threads; i++ {
 			b.wg.Add(1)
 			go b.worker()
@@ -236,7 +253,8 @@ func contentRangeTotal(cr string) int64 {
 	return n
 }
 
-// ensureWindow 调度 [center, center+lookahead] 内所有未调度块（调用方持锁）。
+// ensureWindow 调度 [center, center+lookahead] 内所有未调度块为"预取"（调用方持锁）。
+// center 为播放指针所在块，窗口从它向前铺；紧急块由 markUrgent 单独提升。
 func (b *RangeBuffer) ensureWindow(center int) {
 	if len(b.chunks) == 0 {
 		return
@@ -253,6 +271,7 @@ func (b *RangeBuffer) ensureWindow(center int) {
 		c := &b.chunks[i]
 		if c.state == chunkPending && !c.scheduled {
 			c.scheduled = true
+			c.urgent = false
 			b.jobs = append(b.jobs, i)
 			added = true
 		}
@@ -262,20 +281,92 @@ func (b *RangeBuffer) ensureWindow(center int) {
 	}
 }
 
-// worker 从队首取块并行下载。
+// markUrgent 把块提到紧急队列队首，绝对优先于所有预取块（调用方持锁）。
+// 已 scheduled 或从预取队列摘除都无所谓——worker 取块时优先扫 urgent 队列，
+// 且同一个块以 urgent 身份再次入队不会重复下载（worker 会跳过 ready/loading）。
+func (b *RangeBuffer) markUrgent(idx int) {
+	if idx < 0 || idx >= len(b.chunks) {
+		return
+	}
+	c := &b.chunks[idx]
+	if c.state == chunkReady || c.state == chunkLoading {
+		return
+	}
+	if c.urgent {
+		return // 已在紧急队列
+	}
+	c.urgent = true
+	c.scheduled = true
+	// 插到紧急队列最前：越靠近播放指针越优先。
+	b.urgent = append([]int{idx}, b.urgent...)
+	b.jobCond.Broadcast()
+}
+
+// nextJob 取下一个要下载的块：紧急队列优先（调用方持锁）。
+func (b *RangeBuffer) nextJob() (int, bool) {
+	if len(b.urgent) > 0 {
+		idx := b.urgent[0]
+		b.urgent = b.urgent[1:]
+		return idx, true
+	}
+	if len(b.jobs) > 0 {
+		idx := b.jobs[0]
+		b.jobs = b.jobs[1:]
+		return idx, false
+	}
+	return 0, false
+}
+
+// preemptForPlayback 在当前块被慢预取块占满 worker 时，取消离播放指针最远的
+// loading 预取块，释放一个 worker 去服务紧急块（调用方持锁）。
+// 只抢占"非紧急、且离播放指针较远"的块，避免打断正在服务播放位置的下载。
+func (b *RangeBuffer) preemptForPlayback(playIdx int) {
+	if len(b.urgent) == 0 || len(b.loading) == 0 {
+		return
+	}
+	// 还有空闲 worker 时不必抢占：紧急块会被空闲 worker 从队首取走。
+	if b.workers > 0 && len(b.loading) < b.workers {
+		return
+	}
+	var victim int = -1
+	var victimDist int = -1
+	for idx, cancel := range b.loading {
+		c := &b.chunks[idx]
+		if c.urgent || idx == playIdx {
+			continue
+		}
+		dist := idx - playIdx
+		if dist < 0 {
+			dist = -dist
+		}
+		if dist > victimDist {
+			victimDist = dist
+			victim = idx
+		}
+		_ = cancel
+	}
+	if victim < 0 {
+		return
+	}
+	// 取消被选中的慢预取块；worker 会识别序号变化并回滚该块。
+	if cancel := b.loading[victim]; cancel != nil {
+		cancel()
+	}
+}
+
+// worker 按"紧急 > 预取"顺序取块并行下载。
 func (b *RangeBuffer) worker() {
 	defer b.wg.Done()
 	for {
 		b.mu.Lock()
-		for len(b.jobs) == 0 && !b.closed {
+		for len(b.urgent) == 0 && len(b.jobs) == 0 && !b.closed {
 			b.jobCond.Wait()
 		}
 		if b.closed {
 			b.mu.Unlock()
 			return
 		}
-		idx := b.jobs[0]
-		b.jobs = b.jobs[1:]
+		idx, wasUrgent := b.nextJob()
 		c := &b.chunks[idx]
 		if c.state == chunkReady || c.state == chunkLoading {
 			b.mu.Unlock()
@@ -283,6 +374,13 @@ func (b *RangeBuffer) worker() {
 		}
 		c.state = chunkLoading
 		c.scheduled = false
+		c.urgent = wasUrgent
+		// 每次下载一个独立 context + 序号：被抢占取消时可识别，回滚该块而非判失败。
+		b.loadSeq++
+		seq := b.loadSeq
+		c.loadingID = seq
+		chunkCtx, cancel := context.WithCancel(b.ctx)
+		b.loading[idx] = cancel
 		b.mu.Unlock()
 
 		// 失败重试：慢速/抖动源上单块请求可能超时或短暂 5xx，重试而非永久 failed。
@@ -290,28 +388,43 @@ func (b *RangeBuffer) worker() {
 		var err error
 		for attempt := 0; attempt < chunkMaxAttempts; attempt++ {
 			if attempt > 0 {
-				// 指数退避：100ms / 200ms / 400ms，且可被 Close 打断。
 				backoff := time.Duration(100<<uint(attempt-1)) * time.Millisecond
 				select {
 				case <-time.After(backoff):
-				case <-b.ctx.Done():
-					b.mu.Lock()
-					b.mu.Unlock()
-					return
+				case <-chunkCtx.Done():
+					data, err = nil, chunkCtx.Err()
+					break
 				}
 			}
-			data, err = b.fetchChunk(idx)
+			data, err = b.fetchChunkWithCtx(chunkCtx, idx)
 			if err == nil {
 				break
 			}
+			// 被抢占取消：不再重试，回到主循环优先服务紧急块。
+			if chunkCtx.Err() != nil {
+				break
+			}
 		}
+		cancel()
 
 		b.mu.Lock()
+		delete(b.loading, idx) // 仅删除本 worker 的条目（下标唯一，不会误删）
 		if b.closed {
 			b.mu.Unlock()
 			return
 		}
 		cc := &b.chunks[idx]
+		// 被抢占或被 Close 打断（序号已变/context 取消且非最后成功）：回滚为 pending。
+		if cc.loadingID != seq || (chunkCtx.Err() != nil && err != nil) {
+			cc.state = chunkPending
+			cc.scheduled = false
+			cc.urgent = false
+			cc.data = nil
+			cc.err = nil
+			b.cond.Broadcast()
+			b.mu.Unlock()
+			continue
+		}
 		if err != nil {
 			cc.state = chunkFailed
 			cc.err = err
@@ -326,12 +439,12 @@ func (b *RangeBuffer) worker() {
 	}
 }
 
-// fetchChunk 拉单个块。服务端忽略 Range（返回 200）时读全量再切片兜底。
-func (b *RangeBuffer) fetchChunk(idx int) ([]byte, error) {
+// fetchChunkWithCtx 用给定 context 拉单块（抢占时取消该 context 即可中断）。
+func (b *RangeBuffer) fetchChunkWithCtx(ctx context.Context, idx int) ([]byte, error) {
 	c := b.chunks[idx]
 	want := int(c.end - c.start + 1)
-	reqCtx, cancel := context.WithTimeout(b.ctx, chunkTimeout(int64(want)))
-	defer cancel()
+	reqCtx, timeoutCancel := context.WithTimeout(ctx, chunkTimeout(int64(want)))
+	defer timeoutCancel()
 	req, _ := http.NewRequestWithContext(reqCtx, http.MethodGet, b.url, nil)
 	req.Header.Set("Range", fmt.Sprintf("bytes=%d-%d", c.start, c.end))
 	b.setHeaders(req)
@@ -364,6 +477,7 @@ func (b *RangeBuffer) fetchChunk(idx int) ([]byte, error) {
 	return nil, fmt.Errorf("HTTP %d: %s", resp.StatusCode, b.url)
 }
 
+// fetchChunk 拉单个块。服务端忽略 Range（返回 200）时读全量再切片兜底。
 // seqWorker 无 Range 时单连接顺序拉取。
 func (b *RangeBuffer) seqWorker() {
 	defer b.wg.Done()
@@ -425,8 +539,11 @@ func (b *RangeBuffer) ReadAt(p []byte, off int64) (int, error) {
 	}
 	last := int(lastOff / b.chunkSize)
 
-	// 读位置前移：调度新一轮预取窗口。
+	// 播放指针前移：更新游标、把当前要读的块标为紧急（绝对优先），
+	// 再从播放位置向前补预取窗口。
 	b.mu.Lock()
+	b.playCursor = first
+	b.markUrgent(first)
 	b.ensureWindow(first)
 	b.mu.Unlock()
 
@@ -435,12 +552,11 @@ func (b *RangeBuffer) ReadAt(p []byte, off int64) (int, error) {
 		b.mu.Lock()
 		c := &b.chunks[idx]
 		for c.state != chunkReady && c.state != chunkFailed && !b.closed {
-			// 紧急块（当前要读）插到队首，优先于预取块。
-			if c.state == chunkPending && !c.scheduled {
-				c.scheduled = true
-				b.jobs = append([]int{idx}, b.jobs...)
-				b.jobCond.Broadcast()
-			}
+			// 当前要读的块无条件置顶为紧急；即便它已随预取入队也要提升。
+			b.markUrgent(idx)
+			// 若所有 worker 都被"慢预取块"占满，取消离播放指针最远的预取块，
+			// 腾出 worker 立刻服务播放块——播放进度绝不被后台预取拖住。
+			b.preemptForPlayback(b.playCursor)
 			b.cond.Wait()
 		}
 		if b.closed {
