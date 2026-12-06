@@ -63,9 +63,12 @@ func TestStageVideoRect16x9(t *testing.T) {
 }
 
 // 布局常量：窗口尺寸 → 画面区可用尺寸的差值（来自 main.gx 的固定 chrome）。
-// 顶部工具栏 58 + 主体 padding 32 + 底部说明行 20 + gap 12 + 舞台顶部信息条 74 + 控制条 78 = 274
+// 顶部工具栏 58 + 主体 padding 32 + 底部说明行 20 + gap 12 = 122。
+// 信息条/控制条已改为 position:absolute 浮层，浮在视频之上、不占舞台文档流高度，
+// 故不再扣除原 74+78=152px——视频铺满整个 Stage 是浮层叠层的应有之义。
+// 本测试期望值由这组 chrome 常量经 StageVideoRect(16:9 contain) 推导，非魔法数字。
 const (
-	testChromeH = 274.0
+	testChromeH = 122.0
 	testChromeW = 408.0 // 主体 padding 32 + gap 16 + 右栏 360
 )
 
@@ -76,8 +79,8 @@ func TestStageVideoSize(t *testing.T) {
 		wantH      int
 	}{
 		{1180, 780, 772, 434},   // 默认窗口
-		{1920, 1080, 1432, 806}, // 全屏（按高定宽）
-		{1366, 768, 878, 494},   // 常见笔记本（受画面区高度限制，按高定宽）
+		{1920, 1080, 1512, 851}, // 全屏（舞台更高，视频按宽定高铺满）
+		{1366, 768, 958, 539},   // 常见笔记本
 	}
 	for _, c := range cases {
 		w, h := StageVideoSize(c.winW, c.winH)

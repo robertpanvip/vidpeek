@@ -363,23 +363,13 @@ func LoadingOrb(props scene.Props) *scene.Instance {
 // ---- 影院舞台 ----
 
 func Stage(props scene.Props) *scene.Instance {
-    return <div bg="linear-gradient(165deg, #12141a 0%, #0a0a0c 55%, #060608 100%)" border-radius={R_PANEL} corner-style={SQUI} overflow="hidden" box-shadow="0 18px 50px 2px rgba(0,0,0,0.45)" width="100%" height="100%" flex-direction="column">
-        // 1) 顶部信息条
-        <div padding="16 20" flex-direction="row" align-items="flex-start" justify-content="space-between" width="100%" gap="12">
-            <div flex-direction="column" gap="4" overflow="hidden">
-                <span color={C_TEXT} font-size="26" weight="bold" letter-spacing="-0.4" overflow="hidden" white-space="nowrap">{PickStr(mediaTitle != "", mediaTitle, PickStr(epTitle != "", epTitle, PickStr(selectedLabel == "", "VidPeek 影院", selectedLabel)))}</span>
-                <span color={C_TEXT2} font-size="11" overflow="hidden" white-space="nowrap">{PickStr(len(episodes) > 0, PickStr(epTitle == "", "共 " + fmt.sprint(len(episodes)) + " 集 · 可选集数观看", "第 " + fmt.sprint(currentEp + 1) + " / " + fmt.sprint(len(episodes)) + " 集 · " + selectedFmt), PickStr(selectedLabel == "", "粘贴网页地址 · 解析 · 本地流畅播放", "本地影院 · " + selectedFmt))}</span>
-            </div>
-            if selectedLabel != "" {
-                <div bg="#00000070" border={C_GLASS_EDGE} border-width="1" border-radius="999" padding="5 10" flex-direction="row" align-items="center" gap="6">
-                    {Ico("bolt", "13", C_ACCENT)}
-                    <span color={C_TEXT} font-size="11" weight="bold">{PickStr(dlState == "done", "已快取", "多线程快取中")}</span>
-                </div>
-            }
-        </div>
-
-        // 2) 画面区（flex:1，撑满中部）
-        <div flex="1" width="100%" flex-direction="column" align-items="center" justify-content="center" gap="14">
+    // 影院舞台：三段浮层叠层。画面区铺满整个舞台（position:absolute + 四边 inset=0），
+    // 信息条贴顶、控制条贴底，均显式写 inset（Taffy/Yoga 对无 inset 的 abs 落 CSS
+    // 静态位置，会被 flex 居中推到中部——所以这里一律显式 top/left/right/bottom）。
+    // 已用 Rust 后端 abs 稳定态回归测试锁定：重建帧/缓存复用帧坐标一致。
+    return <div bg="linear-gradient(165deg, #12141a 0%, #0a0a0c 55%, #060608 100%)" border-radius={R_PANEL} corner-style={SQUI} overflow="hidden" box-shadow="0 18px 50px 2px rgba(0,0,0,0.45)" width="100%" height="100%">
+        // 1) 画面区铺满舞台（abs 四边 inset=0），video 在其中 flex 居中保持 16:9
+        <div position="absolute" top="0" right="0" bottom="0" left="0" flex-direction="column" align-items="center" justify-content="center" gap="14">
             if videoSrc != "" {
                 <video ref={BindVideo} src={videoSrc} playing={playing} autoplay="true" width={fmt.sprint(videoW)} height={fmt.sprint(videoH)} object-fit="contain" bg="#000000"/>
             }
@@ -397,8 +387,25 @@ func Stage(props scene.Props) *scene.Instance {
             }
         </div>
 
-        // 3) 玻璃控制条
-        <div padding="12 20 16" bg="#0b0b0dd9" border-top={C_GLASS_EDGE} border-top-width="1" flex-direction="column" gap="10" width="100%">
+        // 2) 顶部信息条浮层（贴顶：top/left/right=0）
+        // 必须有深色衬底：三段式时代下方是舞台深色背景，改成浮层后直接压在视频上，
+        // 白色片名(#f5f5f7)/灰色副标题(#98989f)在明亮画面上会看不清。
+        // 用顶部渐变遮罩（上深下透明），而非实心块，避免遮住画面顶部一条。
+        <div position="absolute" top="0" left="0" right="0" padding="16 20" bg="linear-gradient(180deg, #000000b8 0%, #00000000 100%)" flex-direction="row" align-items="flex-start" justify-content="space-between" gap="12">
+            <div flex-direction="column" gap="4" overflow="hidden">
+                <span color={C_TEXT} font-size="26" weight="bold" letter-spacing="-0.4" overflow="hidden" white-space="nowrap">{PickStr(mediaTitle != "", mediaTitle, PickStr(epTitle != "", epTitle, PickStr(selectedLabel == "", "VidPeek 影院", selectedLabel)))}</span>
+                <span color={C_TEXT2} font-size="11" overflow="hidden" white-space="nowrap">{PickStr(len(episodes) > 0, PickStr(epTitle == "", "共 " + fmt.sprint(len(episodes)) + " 集 · 可选集数观看", "第 " + fmt.sprint(currentEp + 1) + " / " + fmt.sprint(len(episodes)) + " 集 · " + selectedFmt), PickStr(selectedLabel == "", "粘贴网页地址 · 解析 · 本地流畅播放", "本地影院 · " + selectedFmt))}</span>
+            </div>
+            if selectedLabel != "" {
+                <div bg="#00000070" border={C_GLASS_EDGE} border-width="1" border-radius="999" padding="5 10" flex-direction="row" align-items="center" gap="6">
+                    {Ico("bolt", "13", C_ACCENT)}
+                    <span color={C_TEXT} font-size="11" weight="bold">{PickStr(dlState == "done", "已快取", "多线程快取中")}</span>
+                </div>
+            }
+        </div>
+
+        // 3) 玻璃控制条浮层（贴底：bottom/left/right=0）
+        <div position="absolute" bottom="0" left="0" right="0" padding="12 20 16" bg="#0b0b0dd9" border-top={C_GLASS_EDGE} border-top-width="1" flex-direction="column" gap="10">
             <div bg="#ffffff24" height="4" border-radius="999" width="100%">
                 <div bg={C_ACCENT} height="4" border-radius="999" width={fmt.sprint(PlayPercent(playTime, playDuration, dlPercent), "%")}/>
             </div>

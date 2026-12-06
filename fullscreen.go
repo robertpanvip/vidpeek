@@ -68,11 +68,12 @@ func StageVideoRect(stageW, stageH float64) (float64, float64) {
 
 // main.gx 的固定 chrome 尺寸：窗口尺寸扣除这些得到舞台画面区可用尺寸。
 // 横向：主体 padding 16*2 + gap 16 + 右栏 360 = 408
-// 纵向：工具栏 58 + 主体 padding 16*2 + 底部说明行约 20 + gap 12
-//       + 舞台顶部信息条约 74 + 控制条约 78 = 274
+// 纵向：工具栏 58 + 主体 padding 16*2 + 底部说明行约 20 + gap 12 = 122。
+//       信息条与控制条改为 position:absolute 浮层后不再占舞台文档流高度，
+//       舞台画面区铺满整个 Stage，故不再扣除原 74+78=152px（否则视频偏小留黑边）。
 const (
 	stageChromeW = 408
-	stageChromeH = 274
+	stageChromeH = 122
 )
 
 // StageVideoSize 由窗口逻辑尺寸算出 <video> 应使用的 16:9 像素尺寸，

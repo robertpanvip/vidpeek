@@ -41,7 +41,9 @@
 └──────────────────────────────────────────┴───────────────────────────┘
 ```
 
-舞台是三段式 **column flex**：信息条（顶部）→ 画面区 `flex:1`（中部）→ 玻璃控制条（底部）。不使用 `position:absolute` 叠层——Rust GPU 后端在 flex 容器里对 abs 子节点的定位不稳定（第一版片名浮层落到了舞台中部），三段式在视觉上同样把控制条贴在舞台底、片名贴在顶，且布局可靠。
+舞台是 **position:absolute 浮层叠层**（影院式）：画面区铺满整个 Stage（`top/right/bottom/left=0`），片名信息条浮在顶部（`top/left/right=0`），玻璃控制条浮在底部（`bottom/left/right=0`），视频铺满画面区、被上下浮层自然覆盖。
+
+> 历史：第一版曾用三段式 column flex 绕开 abs，因为"片名浮层落到舞台中部"。根因已查明——`position:absolute` 节点若**不写 inset**，Taffy/Yoga 按 CSS 静态位置（static position）处理，在 `justify-content/align-items:center` 的 flex 容器里静态位置就是中心，并非后端 bug。两后端对**带 inset 的 abs** 定位一直精确稳定。现改为浮层叠层，所有浮层一律显式写 inset（符合 CSS 语义），并由 Rust 后端 `abs_in_flex_stays_stable_across_cached_frames` 回归测试锁定：重建帧/缓存复用帧坐标完全一致。配套地，`fullscreen.go` 的 `stageChromeH` 从 274 降为 122（浮层不再占舞台文档流高度），视频尺寸随之铺满整个舞台。
 
 ## Tokens（深色 utility；语义色随 HIG 2025+）
 
@@ -99,5 +101,5 @@
 ## 验证
 
 - `python3 /tmp/apple-design-skill/apple-design/scripts/audit.py`（静态 lint 不覆盖 .gx，以人工对照 gate 为准）。
-- 离屏截图 `preview.png`：片名左上角定位、三段式舞台、控制条受光边、片源行内嵌进度、矢量图标全部人工复核。
+- 离屏截图 `preview.png`：片名浮层贴顶、控制条浮层贴底（覆盖在铺满的画面区之上）、控制条受光边、片源行内嵌进度、矢量图标全部人工复核。
 - `go test ./...`：sniffer 8 项单测 + 解析→8 线程下载→字节校验端到端测试全绿。
