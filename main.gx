@@ -20,6 +20,8 @@ sig selectedFmt = ""
 sig parsing = false
 sig parseMsg = ""
 sig parseErr = ""
+// 本次解析命中的方式（直链/页面标签/苹果CMS加密/浏览器渲染…）
+sig parseBy = ""
 sig threads = 8
 sig dlPercent = 0.0
 sig dlSpeed = ""
@@ -407,7 +409,7 @@ func App(props scene.Props) *scene.Instance {
         }
     }
     let parseKind = PickStr(parseErr != "", "error", PickStr(parsing, "busy", "idle"))
-    let parseText = PickStr(parseErr != "", parseErr, parseMsg)
+    let parseText = PickStr(parseErr != "", parseErr, PickStr(parseBy == "", parseMsg, parseBy + " · " + parseMsg))
 
     return <div bg={C_BG} color={C_TEXT} font-size="13" width="100%" height="100%" flex-direction="column">
         // 工具栏

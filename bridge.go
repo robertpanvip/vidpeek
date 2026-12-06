@@ -49,20 +49,18 @@ type FetchProgress struct {
 
 // ---- 解析 ----
 
-// ParsePage 解析页面 URL 中的视频源。直链直接返回单条候选。
-// 三级兜底：普通正则/AES 适配 → 内嵌浏览器真正执行 JS 读 video.src。
-// 浏览器兜底在 Windows 用系统自带 WebView2（不打包 Chromium、体积几乎不增），
-// 其它平台自动降级；仅在前面两级都失败时启用。
+// ParsePage 解析页面 URL 中的视频源。
+// 多策略后台自动串联：直链 → 页面标签/内联 → 结构化数据(JSON-LD/og:video/播放列表)
+// → 苹果CMS加密 → HLS/DASH 清单 →（全部失败才）内嵌浏览器渲染兜底。
+// 浏览器仅在纯 HTTP 全部失败时启用，绝大多数站点不用启动 WebView2/无头浏览器。
 func ParsePage(pageURL string) ([]sniffer.Entry, error) {
-	if e, ok := sniffer.ExtractDirect(pageURL); ok {
-		return []sniffer.Entry{e}, nil
-	}
-	entries, err := sniffer.Fetch(pageURL, sniffer.Options{Timeout: 12 * time.Second})
-	if len(entries) > 0 || err != nil {
-		return entries, err
-	}
-	// 兜底：内嵌 WebView2 隐藏渲染页面，等 JS 跑完读 <video>.src（含播放器 iframe）。
-	return sniffer.Fetch(pageURL, sniffer.Options{Timeout: 40 * time.Second, Browser: true})
+	res, err := sniffer.FetchWithTrace(pageURL, sniffer.Options{Timeout: 12 * time.Second, Browser: true})
+	return res.Entries, err
+}
+
+// ParsePageTraced 与 ParsePage 相同，但返回命中追踪（供 UI 展示用哪种方式解析）。
+func ParsePageTraced(pageURL string) (sniffer.ParseResult, error) {
+	return sniffer.FetchWithTrace(pageURL, sniffer.Options{Timeout: 12 * time.Second, Browser: true})
 }
 
 // EmptyEntries 供 GX 声明 sig 的空切片初值。
@@ -135,17 +133,20 @@ func ParseAsync(raw string) {
 			cookieCount(cookieResult.Count)
 		})
 
-		entries, err := ParsePage(raw)
+		result, err := ParsePageTraced(raw)
+		entries := result.Entries
 		_ = signal.Safe(func() {
 			parsing(false)
 			if err != nil {
 				parseErr(err.Error())
 				parseMsg("解析失败")
+				parseBy("")
 				return
 			}
 			if len(entries) == 0 {
 				candidates(entries)
 				parseMsg("未发现可下载的视频，试试直接粘贴 .mp4 链接")
+				parseBy("")
 				return
 			}
 			candidates(entries)
@@ -153,6 +154,9 @@ func ParseAsync(raw string) {
 			selectedLabel(entries[0].Label)
 			selectedFmt(strings.ToUpper(entries[0].Format))
 			cacheKind(entries[0].Format)
+			// 展示命中方式：如 "苹果CMS加密 · 找到 1 个视频源"。
+			by := sniffer.ResolverLabel(result.Resolver)
+			parseBy(by)
 			parseMsg(fmt.Sprintf("找到 %d 个视频源", len(entries)))
 		})
 	}()

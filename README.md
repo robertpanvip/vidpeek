@@ -119,6 +119,10 @@ bash build.sh          # gox build main.gx → main.go，再 go build → ./vidp
    `og:video` + `og:title`、页面内嵌播放列表（`{src|url:"xx.m3u8"}`）发现集数，统一去重排序。
 3. **DASH/MPD**：识别 `.mpd` 直链，解析 SegmentTemplate（`$Number$`/`$Number%05d$`）/SegmentList，
    选最高码率轨道，并发下载 init + 分片后经 ffmpeg 合并为本地 mp4（与 HLS 链路同构）。
+4. **多解析方式自动串联**：无需手动切换，后台按优先级依次尝试，命中即停：
+   `直链 → 结构化数据(JSON-LD/og:video/内嵌播放列表) → 页面标签/内联 → 苹果CMS加密 → HLS/DASH清单 → 浏览器渲染兜底`。
+   精确策略在前、宽泛正则兜底；绝大多数站点纯 HTTP 即可命中，不用启动 WebView2/无头浏览器。
+   解析状态栏显示本次命中方式（如「苹果CMS加密 · 找到 1 个视频源」）。
 
 后续计划：
 
