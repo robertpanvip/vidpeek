@@ -84,6 +84,34 @@ func planChunks(total, chunkSize int64) []rchunk {
 	return out
 }
 
+// planChunksWithHead 与 planChunks 相同，但开头 headCount 块用较小的 headSize。
+// 起播只需要文件头几帧，首块越小首帧到达越早（实测真实源 64KB 首块 1.6s、
+// 1MB 首块 2.4s）；后续块恢复常规大小以保证吞吐。headSize<=0 时退化为
+// 均匀切块（等价 planChunks）。
+func planChunksWithHead(total, chunkSize, headSize int64, headCount int) []rchunk {
+	if headSize <= 0 || headCount <= 0 || total <= 0 {
+		return planChunks(total, chunkSize)
+	}
+	if chunkSize <= 0 {
+		chunkSize = 1 << 20
+	}
+	out := make([]rchunk, 0, int((total+chunkSize-1)/chunkSize)+headCount)
+	var s int64
+	for i := 0; s < total; i++ {
+		size := chunkSize
+		if i < headCount {
+			size = headSize
+		}
+		e := s + size - 1
+		if e >= total {
+			e = total - 1
+		}
+		out = append(out, rchunk{start: s, end: e, state: chunkPending})
+		s = e + 1
+	}
+	return out
+}
+
 // BufferOption 配置 RangeBuffer。
 type BufferOption func(*RangeBuffer)
 
@@ -91,6 +119,16 @@ func WithChunkSize(n int64) BufferOption {
 	return func(b *RangeBuffer) {
 		if n > 0 {
 			b.chunkSize = n
+		}
+	}
+}
+
+// WithHeadChunkSize 设置开头 headCount 块的大小（起播加速）。默认关闭。
+func WithHeadChunkSize(size int64, count int) BufferOption {
+	return func(b *RangeBuffer) {
+		if size > 0 && count > 0 {
+			b.headChunkSize = size
+			b.headChunkCount = count
 		}
 	}
 }
@@ -118,11 +156,13 @@ type RangeBuffer struct {
 	ctx       context.Context
 	cancel    context.CancelFunc
 
-	total     int64
-	noRange   bool
-	chunkSize int64
-	lookahead int
-	chunks    []rchunk
+	total          int64
+	noRange        bool
+	chunkSize      int64
+	headChunkSize  int64 // 起播加速：开头块的大小（0=关闭）
+	headChunkCount int   // 起播加速：开头用小块的数量
+	lookahead      int
+	chunks         []rchunk
 
 	mu       sync.Mutex
 	cond     *sync.Cond // 数据就绪 / 顺序流到达
@@ -185,7 +225,7 @@ func NewRangeBuffer(rawURL string, threads int, opts ...BufferOption) (*RangeBuf
 	}
 	b.total = total
 	b.noRange = !supportRange
-	b.chunks = planChunks(total, b.chunkSize)
+	b.chunks = planChunksWithHead(total, b.chunkSize, b.headChunkSize, b.headChunkCount)
 
 	if b.noRange {
 		b.wg.Add(1)

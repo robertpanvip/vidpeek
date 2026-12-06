@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -152,5 +153,45 @@ func TestResolverLabel(t *testing.T) {
 		if got := ResolverLabel(in); got != want {
 			t.Errorf("ResolverLabel(%q) = %q, want %q", in, got, want)
 		}
+	}
+}
+
+// TestFetchWithTrace_ReusesBody 验证 FetchWithTrace 把抓到的 HTML 回传在结果里，
+// 调用方可从同一份 body 提取剧集/剧名，避免为每件事各抓一遍页面（三次往返）。
+func TestFetchWithTrace_ReusesBody(t *testing.T) {
+	var hits int32
+	page := `<html><head><title>牧神记 第3集 - Omofun动漫</title></head><body>
+	<a href="/play/1.html">第1集</a><a href="/play/2.html">第2集</a>
+	<video src="/v/3.mp4"></video></body></html>`
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt32(&hits, 1)
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = w.Write([]byte(page))
+	}))
+	defer srv.Close()
+
+	res, err := FetchWithTrace(srv.URL+"/play/3.html", Options{Timeout: 5 * time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Body) == 0 {
+		t.Fatal("结果应回传页面 body 供剧集/剧名复用")
+	}
+	if res.FinalURL == "" {
+		t.Fatal("结果应回传 finalURL 供相对链接绝对化")
+	}
+	if got := atomic.LoadInt32(&hits); got != 1 {
+		t.Fatalf("解析只应抓一次页面，got %d 次", got)
+	}
+	// 从同一份 body 能提取出剧集与剧名，且不再产生新的网络请求。
+	eps := ExtractEpisodes(string(res.Body), res.FinalURL)
+	if len(eps) == 0 {
+		t.Error("应能从复用的 body 提取剧集")
+	}
+	if title := ExtractPageTitle(string(res.Body)); title != "牧神记" {
+		t.Errorf("应能从复用的 body 提取剧名「牧神记」，got %q", title)
+	}
+	if got := atomic.LoadInt32(&hits); got != 1 {
+		t.Errorf("复用提取不应再抓页面，got %d 次", got)
 	}
 }

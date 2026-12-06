@@ -32,6 +32,12 @@ type ParseResult struct {
 	Entries  []Entry
 	Steps    []ParseStep
 	Resolver string // 最终采用的方式（命中策略名），如 "html" / "maccms" / "browser"
+
+	// Body / FinalURL 是本次抓取到的页面 HTML 与跟随跳转后的地址。
+	// 供调用方复用同一份页面提取剧集列表、页面剧名，避免为每件事各抓一遍页面
+	// （同一 URL 三次往返是「解析等待久」的主因）。直链/浏览器策略下为空。
+	Body     []byte
+	FinalURL string
 }
 
 // resolver 是一个解析策略。needBody=true 表示需要先抓 HTML。
@@ -136,6 +142,8 @@ func FetchWithTrace(pageURL string, opts Options) (ParseResult, error) {
 				return res, err
 			}
 			body, finalURL, bodyFetched = b, fu, true
+			// 回传页面内容，供调用方复用（剧集/剧名从同一份 HTML 提取）。
+			res.Body, res.FinalURL = b, fu
 		}
 		// 浏览器策略用原始 pageURL 还是 finalURL？用 finalURL（跟随跳转后的地址）。
 		target := pageURL

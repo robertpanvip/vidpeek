@@ -94,10 +94,9 @@ func doParse() {
     currentEp = 0
     cookieCount = 0
     cookieMsg = "正在从 Chrome 同步站点 Cookie…"
-    ParseAsync(raw) // Cookie 同步在 ParseAsync 内部先于解析完成，保证解析带登录态
-    // 同时解析剧集列表（上一集/下一集）与页面剧名；失败不影响主流程。
-    ParseEpisodesAsync(raw)
-    ParseTitleAsync(raw)
+    // Cookie 同步、视频源、剧集列表、页面剧名全部在 ParseAsync 内一次抓取完成，
+    // 避免对同一 URL 发起三次重复请求（解析等待久的主因）。
+    ParseAsync(raw)
 }
 
 // doSyncCookie 手动重新从 Chrome 同步当前地址的站点 Cookie。

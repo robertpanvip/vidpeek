@@ -333,3 +333,45 @@ func TestRangeBufferRetryOnFailure(t *testing.T) {
 		t.Fatalf("期望至少 3 次尝试（2 失败 + 1 成功），实际 %d", got)
 	}
 }
+
+// TestPlanChunksWithHead 验证起播加速切块：开头 headCount 块用 headSize，
+// 后续恢复 chunkSize；headSize<=0 时退化为均匀切块（等价 planChunks）。
+func TestPlanChunksWithHead(t *testing.T) {
+	// total=10*1024, chunkSize=4096, head=1024×2
+	got := planChunksWithHead(10*1024, 4096, 1024, 2)
+	if len(got) < 3 {
+		t.Fatalf("应有至少 3 块，got %d", len(got))
+	}
+	wantHead := [][2]int64{{0, 1023}, {1024, 2047}}
+	for i, w := range wantHead {
+		if got[i].start != w[0] || got[i].end != w[1] {
+			t.Errorf("head chunk[%d] = {%d,%d}, want {%d,%d}", i, got[i].start, got[i].end, w[0], w[1])
+		}
+	}
+	// 第 3 块起应恢复 4096
+	if got[2].start != 2048 || got[2].end != 2048+4096-1 {
+		t.Errorf("第 3 块应恢复常规大小，got {%d,%d}", got[2].start, got[2].end)
+	}
+	// 块必须连续无重叠、末块收尾到 total-1。
+	var prev int64 = -1
+	for i, c := range got {
+		if c.start != prev+1 {
+			t.Fatalf("chunk[%d] 不连续: start=%d prev=%d", i, c.start, prev)
+		}
+		prev = c.end
+	}
+	if prev != 10*1024-1 {
+		t.Errorf("末块 end=%d, want %d", prev, 10*1024-1)
+	}
+	// 退化路径：headSize=0 应与 planChunks 完全一致。
+	a := planChunksWithHead(10000, 4096, 0, 2)
+	b := planChunks(10000, 4096)
+	if len(a) != len(b) {
+		t.Fatalf("退化路径块数不同: %d vs %d", len(a), len(b))
+	}
+	for i := range a {
+		if a[i].start != b[i].start || a[i].end != b[i].end {
+			t.Fatalf("退化路径 chunk[%d] 不同", i)
+		}
+	}
+}

@@ -96,15 +96,25 @@ func SyncChromeCookiesAsync(raw string) {
 func EmptyWarnings() []string { return []string{} }
 
 // ParseTitleAsync 抓页面提取剧名（电视剧/视频名称），异步回投 mediaTitle signal。
-// 顶部信息条用它做主标题；失败或无标题时保持为空（GX 侧回退到片源标签）。
+// 保留给 GX/测试单独调用；正常解析流程已由 ParseAsync 复用同一份 HTML 提取剧名，
+// 不再单独抓页面。
 func ParseTitleAsync(raw string) {
 	go func() {
-		title, err := sniffer.FetchTitle(raw, sniffer.Options{Timeout: 12 * time.Second})
-		if err != nil || title == "" {
+		title := fetchTitleFallback(raw)
+		if title == "" {
 			return
 		}
 		_ = signal.Safe(func() { mediaTitle(title) })
 	}()
+}
+
+// fetchTitleFallback 直链/浏览器解析（无 HTML body）时单独抓一次页面提取剧名。
+func fetchTitleFallback(raw string) string {
+	title, err := sniffer.FetchTitle(raw, sniffer.Options{Timeout: 12 * time.Second})
+	if err != nil {
+		return ""
+	}
+	return title
 }
 
 // ParseAsync 在后台解析页面，解析完把结果写回 GX 声明的包级 signal（同一 package）。
@@ -135,7 +145,32 @@ func ParseAsync(raw string) {
 
 		result, err := ParsePageTraced(raw)
 		entries := result.Entries
+
+		// 剧集与剧名复用解析时已抓到的同一份 HTML，避免为它们各抓一遍页面
+		// （这是「解析等待久」的主因：同一 URL 三次网络往返）。
+		// 直链/浏览器策略下 Body 为空，才回退到独立抓取。
+		var eps []sniffer.Episode
+		var epTitle string
+		if len(result.Body) > 0 {
+			base := result.FinalURL
+			if base == "" {
+				base = raw
+			}
+			eps = sniffer.ExtractEpisodes(string(result.Body), base)
+			epTitle = sniffer.ExtractPageTitle(string(result.Body))
+		} else {
+			epTitle = fetchTitleFallback(raw)
+		}
+
 		_ = signal.Safe(func() {
+			// 剧集/剧名是增强数据：解析失败也可能可用，且不影响主流程。
+			if len(eps) > 0 {
+				episodes(eps)
+				currentEp(0)
+			}
+			if epTitle != "" {
+				mediaTitle(epTitle)
+			}
 			parsing(false)
 			if err != nil {
 				parseErr(err.Error())
@@ -366,6 +401,9 @@ func StartStreamProxy(raw string, threads int) string {
 	}
 	buf, err := NewRangeBuffer(raw, threads,
 		WithChunkSize(1<<20), WithLookahead(8),
+		// 起播加速：开头 2 块用 128KB（实测首块 1MB 需 2.4s、64KB 仅 1.6s），
+		// 让播放器更早拿到首帧数据；后续块恢复 1MB 保证吞吐。
+		WithHeadChunkSize(128<<10, 2),
 		WithHeader(sniffer.GlobalHeaders()))
 	if err != nil {
 		return ""
