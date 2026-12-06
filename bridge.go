@@ -707,6 +707,19 @@ func Launch(build func() any) {
 	// 必须是显式像素——Rust 解码层把 100% 解析成 0×0 会黑屏）。
 	startWindowSizeLoop(win)
 
+	// 演示等待动画：GX_DEMO_WAIT 指定时进入持续「解析中」状态（真实窗口录屏验证动效用）。
+	if os.Getenv("GX_DEMO_WAIT") != "" {
+		go func() {
+			time.Sleep(300 * time.Millisecond)
+			_ = signal.Safe(func() {
+				pageURL("https://example.com/anime/play/1.html")
+				parsing(true)
+				parseMsg("正在解析片源…")
+				parseBy("苹果CMS加密")
+			})
+		}()
+	}
+
 	// 演示自动播放：GX_DEMO_VIDEO 指定本地样片时自动起播（真实窗口录屏用）。
 	if demoVideo := os.Getenv("GX_DEMO_VIDEO"); demoVideo != "" {
 		go func() {

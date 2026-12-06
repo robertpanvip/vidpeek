@@ -303,6 +303,63 @@ func MiniStatus(props scene.Props) *scene.Instance {
     return <span color={color} font-size="11">{msg}</span>
 }
 
+// ---- 等待动画（GX 声明式关键帧，Rust/wgpu 后端逐帧采样绝对时钟）----
+// 全部走 style={{...}} 内嵌 animation 对象：编译器 lower 成 scene.AnimationStyle，
+// 后端把 transform(rotate/scale) 与 opacity 逐帧插值写回临时树，不污染常驻样式。
+
+// SpinnerRing 是一个紧凑的旋转进度环：暗色整圆轨道上，一段 accent 亮弧绕圈。
+// 关键：GPU 后端的 rotate 只作用于「节点自身图元」、不继承子节点，所以亮弧必须画在
+// 旋转节点自己的 background 上（linear-gradient 亮带），再用中心盖圆只留边缘弧。
+func SpinnerRing(props scene.Props) *scene.Instance {
+    return <div style={{ width: 14, height: 14, borderRadius: 999, border: "#ffffff30", borderWidth: "2", bg: "linear-gradient(90deg, #0a84ff00 0%, #0a84ff 12%, #0a84ff 28%, #0a84ff00 44%)", animation: { duration: 850, iterations: -1, keyframes: [
+        { offset: 0, props: { transform: "rotate(0deg)" } },
+        { offset: 1, props: { transform: "rotate(360deg)" } },
+    ] } }} flex-direction="column" align-items="center" justify-content="center">
+        <div bg="#161618" width="9" height="9" border-radius="999"/>
+    </div>
+}
+
+// LoadingOrb 是影院舞台中央的主等待动画：
+// 两层同心呼吸光晕（相位错开的 scale+opacity）+ 一圈绕行的 accent 亮弧 + 中心静态片名占位。
+// 亮弧画在旋转节点自身背景上（GPU rotate 不继承子节点）；呼吸营造「活着的影院」氛围。
+func LoadingOrb(props scene.Props) *scene.Instance {
+    let title = scene.get[string](props, "title")()
+    let sub = scene.get[string](props, "sub")()
+    return <div flex-direction="column" align-items="center" justify-content="center" gap="18" width="100%">
+        // 呼吸光晕容器（外层）：缓慢一呼一吸
+        <div style={{ width: 118, height: 118, borderRadius: 999, bg: "#0a84ff14", animation: { duration: 2000, iterations: -1, keyframes: [
+            { offset: 0, props: { transform: "scale(0.86)", opacity: 0.45 } },
+            { offset: 0.5, props: { transform: "scale(1.06)", opacity: 1 } },
+            { offset: 1, props: { transform: "scale(0.86)", opacity: 0.45 } },
+        ] } }} flex-direction="column" align-items="center" justify-content="center">
+            // 内层光晕：相位与外层错开，叠加出层次
+            <div style={{ width: 96, height: 96, borderRadius: 999, bg: "#0a84ff1f", animation: { duration: 2000, iterations: -1, keyframes: [
+                { offset: 0, props: { transform: "scale(1.05)", opacity: 0.9 } },
+                { offset: 0.5, props: { transform: "scale(0.92)", opacity: 0.4 } },
+                { offset: 1, props: { transform: "scale(1.05)", opacity: 0.9 } },
+            ] } }} flex-direction="column" align-items="center" justify-content="center">
+                // 绕行亮弧：整圈匀速旋转，亮带是旋转节点自身的渐变背景（居中细弧 + 两端渐隐）
+                <div style={{ width: 74, height: 74, borderRadius: 999, border: "#ffffff24", borderWidth: "2", bg: "linear-gradient(90deg, #0a84ff00 0%, #0a84ff 7%, #0a84ff 16%, #0a84ff00 26%)", animation: { duration: 1100, iterations: -1, keyframes: [
+                    { offset: 0, props: { transform: "rotate(0deg)" } },
+                    { offset: 1, props: { transform: "rotate(360deg)" } },
+                ] } }} flex-direction="column" align-items="center" justify-content="center">
+                    // 中心盖圆：遮住渐变中心，只留边缘亮弧绕行
+                    <div bg="#0b0b0d" width="54" height="54" border-radius="999"/>
+                </div>
+            </div>
+        </div>
+        // 文案：标题呼吸淡入淡出，副标题静态
+        <div flex-direction="column" align-items="center" gap="7">
+            <span style={{ animation: { duration: 1800, iterations: -1, keyframes: [
+                { offset: 0, props: { opacity: 0.55 } },
+                { offset: 0.5, props: { opacity: 1 } },
+                { offset: 1, props: { opacity: 0.55 } },
+            ] } }} color={C_TEXT} font-size="17" weight="bold" letter-spacing="0.2">{title}</span>
+            <span color={C_TEXT2} font-size="12">{sub}</span>
+        </div>
+    </div>
+}
+
 // ---- 影院舞台 ----
 
 func Stage(props scene.Props) *scene.Instance {
@@ -327,11 +384,16 @@ func Stage(props scene.Props) *scene.Instance {
                 <video ref={BindVideo} src={videoSrc} playing={playing} autoplay="true" width={fmt.sprint(videoW)} height={fmt.sprint(videoH)} object-fit="contain" bg="#000000"/>
             }
             if videoSrc == "" {
-                <div bg="#ffffff0f" border={C_GLASS_EDGE} border-width="1" width="76" height="76" border-radius="999" flex-direction="column" align-items="center" justify-content="center" box-shadow="0 10px 34px 2px rgba(0,0,0,0.4)">
-                    {Ico("play", "32", C_TEXT)}
-                </div>
-                <span color={C_TEXT} font-size="18" weight="bold">选一个片源，开始观看</span>
-                <span color={C_TEXT2} font-size="12">本地解码播放 · 不走网页播放器 · 卡顿更少</span>
+                if parsing || (dlState == "running" && selectedLabel != "") {
+                    <LoadingOrb title={PickStr(parsing, "正在解析片源…", "正在准备播放…")} sub={PickStr(parsing, PickStr(parseBy == "", parseMsg, parseBy + " · " + parseMsg), PickStr(dlBytes == "", "多线程快取中", dlSpeed + " · " + dlBytes))}/>
+                }
+                if !(parsing || (dlState == "running" && selectedLabel != "")) {
+                    <div bg="#ffffff0f" border={C_GLASS_EDGE} border-width="1" width="76" height="76" border-radius="999" flex-direction="column" align-items="center" justify-content="center" box-shadow="0 10px 34px 2px rgba(0,0,0,0.4)">
+                        {Ico("play", "32", C_TEXT)}
+                    </div>
+                    <span color={C_TEXT} font-size="18" weight="bold">选一个片源，开始观看</span>
+                    <span color={C_TEXT2} font-size="12">本地解码播放 · 不走网页播放器 · 卡顿更少</span>
+                }
             }
         </div>
 
@@ -438,7 +500,15 @@ func App(props scene.Props) *scene.Instance {
                         {Ico("bolt", "14", C_ACCENT)}
                         <span color={C_TEXT2} font-size="11">多线程快取到后台 · 断点续传 · 完成后自动用本地文件播放</span>
                     </div>
-                    <MiniStatus kind={PickStr(dlState == "error", "error", PickStr(dlState == "done", "ok", PickStr(dlState == "running", "busy", "idle")))} msg={PickStr(dlState == "error", dlErr, PickStr(dlState == "done", "本地就绪", PickStr(dlState == "running", dlSpeed + " · " + dlBytes, "等待片源")))}/>
+                    if dlState == "running" {
+                        <div flex-direction="row" align-items="center" gap="6">
+                            <SpinnerRing/>
+                            <span color={C_ACCENT} font-size="11">{dlSpeed + " · " + dlBytes}</span>
+                        </div>
+                    }
+                    if dlState != "running" {
+                        <MiniStatus kind={PickStr(dlState == "error", "error", PickStr(dlState == "done", "ok", "idle"))} msg={PickStr(dlState == "error", dlErr, PickStr(dlState == "done", "本地就绪", "等待片源"))}/>
+                    }
                 </div>
             </div>
 
@@ -459,7 +529,15 @@ func App(props scene.Props) *scene.Instance {
                         {Ico("lock", "13", C_ACCENT)}
                         <span color={C_TEXT} font-size="11" weight="bold">同步 Cookie</span>
                     </div>
-                    <MiniStatus kind={parseKind} msg={parseText}/>
+                    if parsing {
+                        <div flex-direction="row" align-items="center" gap="6">
+                            <SpinnerRing/>
+                            <span color={C_ACCENT} font-size="11">{parseText}</span>
+                        </div>
+                    }
+                    if !parsing {
+                        <MiniStatus kind={parseKind} msg={parseText}/>
+                    }
                 </div>
 
                 <div flex-direction="row" align-items="center" gap="6" width="100%">
