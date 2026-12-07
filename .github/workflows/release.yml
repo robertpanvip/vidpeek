@@ -33,6 +33,14 @@ jobs:
           repository: gox-projects/gox-backend
           path: gox-backend
 
+      # gxbackend_rust 的 CPUI 渲染桥接（gox-backend 792587c 起引入）以路径依赖
+      # 指向 ../../../gox-render-cpu，即检出根目录下的独立仓
+      - name: Checkout gox-render-cpu
+        uses: actions/checkout@v4
+        with:
+          repository: gox-projects/gox-render-cpu
+          path: gox-render-cpu
+
       - name: Setup Go
         uses: actions/setup-go@v5
         with:
