@@ -88,7 +88,7 @@ jobs:
           # PATH 里有 msys2/Git 的 GNU coreutils link（建硬链接用），必须用
           # MSVC 工具的绝对路径调用；VCToolsInstallDir 由 msvc-dev-cmd 注入
           VCT="${VCToolsInstallDir%/}"
-          "$VCT/bin/Hostx64/x64/link.exe" -def:vidpeek/wglcompat.def -noentry -machine:x64 -out:vidpeek/wglcompat.dll
+          "$VCT/bin/Hostx64/x64/link.exe" -def:vidpeek/wglcompat.def -dll -noentry -machine:x64 -out:vidpeek/wglcompat.dll
           "$VCT/bin/Hostx64/x64/lib.exe"  -def:vidpeek/wglcompat.def -machine:x64 -out:vidpeek/wglcompat.lib
 
       # build.sh 完成：gox 编译器构建 → main.gx 转译 → 图标资源(app.syso 已提交)
