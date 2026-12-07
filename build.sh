@@ -21,6 +21,12 @@ GOX="${GOX_BIN:-/tmp/gox}"
 #    最终 ELF，导致二进制 35MB→26MB；冷启动首次从磁盘加载代码页的开销随之下降。
 #    注意：不用 UPX 压缩——实测虽能把 26MB→9.5MB、冷启动再降约 10%，但运行时
 #    解压让热启动从 ~290ms 恶化到 ~880ms（3×），日常重复打开更吃亏，故舍弃。
+# exe 图标资源：rsrc 生成 COFF 对象（.syso），go build 自动链接进 exe
+# （任务栏/资源管理器/Alt-Tab 显示）。windres 在本机预处理器失效，用 rsrc。
+if [ ! -f app.syso ]; then
+  go run github.com/akavel/rsrc@v0.10.2 -ico vidpeek.ico -o app.syso
+fi
+
 go build -ldflags="-s -w -H=windowsgui" -o vidpeek .
 
 # Windows GUI 子系统：cgo 走外部链接，Go 链接器对 PE 只在内链时设置 Subsystem
