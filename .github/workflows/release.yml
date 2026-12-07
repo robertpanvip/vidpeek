@@ -4,6 +4,11 @@ on:
   push:
     tags: ['v*']
   workflow_dispatch:
+    inputs:
+      backend_release:
+        description: 'gox-backend 静态库 release tag（默认滚动 rust-prebuilt）'
+        required: false
+        default: 'rust-prebuilt'
 
 permissions:
   contents: write
@@ -15,7 +20,9 @@ jobs:
       run:
         shell: bash
     steps:
-      # go.mod 用相对路径 replace 指向 ../gox-core 与 ../gox-backend，三仓须并排检出
+      # go.mod 用相对路径 replace 指向 ../gox-core 与 ../gox-backend（Go 包
+      # gox-backend/rust/go），三仓须并排检出。Rust 静态库不在此编译——
+      # 直接取 gox-backend 的 rust-prebuilt release 预编译产物。
       - name: Checkout vidpeek
         uses: actions/checkout@v4
         with:
@@ -33,29 +40,10 @@ jobs:
           repository: gox-projects/gox-backend
           path: gox-backend
 
-      # gxbackend_rust 的 CPUI 渲染桥接（gox-backend 792587c 起引入）以路径依赖
-      # 指向 ../../../gox-render-cpu，即检出根目录下的独立仓
-      - name: Checkout gox-render-cpu
-        uses: actions/checkout@v4
-        with:
-          repository: gox-projects/gox-render-cpu
-          path: gox-render-cpu
-
       - name: Setup Go
         uses: actions/setup-go@v5
         with:
           go-version: '1.27'
-
-      - name: Setup Rust (nightly + windows-gnu target)
-        uses: dtolnay/rust-toolchain@nightly
-        with:
-          targets: x86_64-pc-windows-gnu
-          components: llvm-tools
-
-      - name: Cargo cache
-        uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: gox-backend/rust/rust
 
       - name: Setup mingw-w64 gcc (cgo 外部链接)
         uses: msys2/setup-msys2@v2
@@ -65,20 +53,20 @@ jobs:
           release: false
           install: mingw-w64-x86_64-gcc
 
-      # Rust 静态库必须用 windows-gnu 目标（MSVC CRT 与 mingw gcc 不兼容）；
-      # LTO fat archive 携带 .llvmbc/.llvmcmd 段，cgo 安全检查会拒绝，需剥除；
-      # rust-objcopy（LLVM 版）对归档操作保序，mingw objcopy 会打乱 fat archive 成员。
-      # cgo 指令固定从 gox-backend/rust/rust/target/release/ 链接（ffi.go ${SRCDIR}/../rust）。
-      - name: Build Rust static backend
+      # 下载 gox-backend 预编译静态库（已剥 LTO section，cgo 可直接链接），
+      # 落位到 #cgo LDFLAGS 固定查找路径 rust/rust/target/release/。
+      - name: Download prebuilt libgxbackend_rust
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BACKEND_REL: ${{ inputs.backend_release || 'rust-prebuilt' }}
         run: |
-          cd gox-backend/rust/rust
-          cargo build --release --target x86_64-pc-windows-gnu
-          OC=$(find "$(rustc --print sysroot)" -name rust-objcopy.exe | head -1)
-          LIB=$(find .. -path '*x86_64-pc-windows-gnu/release/libgxbackend_rust.a' | head -1)
-          echo "lib: $LIB"
-          "$OC" --remove-section=.llvmbc --remove-section=.llvmcmd "$LIB"
-          mkdir -p target/release
-          cp "$LIB" target/release/libgxbackend_rust.a
+          mkdir -p gox-backend/rust/rust/target/release
+          gh release download "$BACKEND_REL" \
+            --repo gox-projects/gox-backend \
+            --pattern 'gxbackend-rust-windows-x86_64.tar.gz' \
+            --output lib.tar.gz
+          tar xzf lib.tar.gz -C gox-backend/rust/rust/target/release/
+          ls -la gox-backend/rust/rust/target/release/libgxbackend_rust.a
 
       # wglcompat.dll：纯转发 DLL（裸名 → opengl32.wgl*）。Win11 22H2 起
       # opengl32.dll 移除裸名导出，加载器找不到 ChoosePixelFormat 等符号导致
@@ -160,4 +148,4 @@ jobs:
             - 双击运行，无需其他环境；图形后端自动选择（Vulkan / Dx12 / OpenGL）
 
             ## 构建
-            GitHub Actions 全自动构建（GX 转译 + Rust/wgpu 30 渲染后端 + Go cgo 链接）。
+            GitHub Actions 全自动构建（GX 转译 + gox-backend 预编译渲染后端 + Go cgo 链接）。
