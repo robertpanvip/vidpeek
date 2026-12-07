@@ -43,11 +43,11 @@ import (
 
 // FetchProgress 是一次下载的状态快照，回投给 GX 更新 signal。
 type FetchProgress struct {
-	Percent   float64
-	Speed     string
+	Percent    float64
+	Speed      string
 	LoadedText string
-	State     string // running / paused / done / error / canceled
-	ErrMsg    string
+	State      string // running / paused / done / error / canceled
+	ErrMsg     string
 }
 
 // ---- 解析 ----
@@ -322,8 +322,12 @@ func PickStr(cond bool, a, b string) string {
 func PlayPercent(cur, dur, cache float64) int {
 	if dur > 0 {
 		p := int(cur / dur * 100)
-		if p < 0 { p = 0 }
-		if p > 100 { p = 100 }
+		if p < 0 {
+			p = 0
+		}
+		if p > 100 {
+			p = 100
+		}
 		return p
 	}
 	return int(cache)
@@ -358,7 +362,9 @@ func VideoOverlaySubtitle(cur, total int, format string) string {
 }
 
 func FmtTime(sec float64) string {
-	if sec < 0 { sec = 0 }
+	if sec < 0 {
+		sec = 0
+	}
 	s := int(sec)
 	h := s / 3600
 	m := (s % 3600) / 60
@@ -424,7 +430,7 @@ func RecordDemoInit() {
 	for i := range eps {
 		eps[i] = sniffer.Episode{
 			Title: fmt.Sprintf("第%d集", i+1),
-			URL: fmt.Sprintf("https://www.omofuna.com/anime/4d99d345ec44951e827d6ea1/play/1/%d.html", i+1),
+			URL:   fmt.Sprintf("https://www.omofuna.com/anime/4d99d345ec44951e827d6ea1/play/1/%d.html", i+1),
 			Index: i + 1,
 		}
 	}
@@ -521,8 +527,8 @@ type aiProbe struct {
 	CUDA      bool    `json:"cuda"`
 	Device    string  `json:"device"`
 	VRAMGB    float64 `json:"vram_gb"`
-	DepsOk    bool    `json:"deps_ok"`     // torch/pillow/numpy 是否齐全
-	DepsError string  `json:"deps_error"`  // 缺依赖原因（如 No module named 'torch'）
+	DepsOk    bool    `json:"deps_ok"`    // torch/pillow/numpy 是否齐全
+	DepsError string  `json:"deps_error"` // 缺依赖原因（如 No module named 'torch'）
 	Model     bool    `json:"model"`
 	ModelPath string  `json:"model_path"`
 	FFmpeg    bool    `json:"ffmpeg"`
@@ -1217,14 +1223,14 @@ func Launch(build func() any) {
 			}
 			widgets.ClearPreedit()
 			for _, ch := range ev.Text {
-				widgets.InputChar(focusedInput(appWin), ch)
+				widgets.InputCharAt(focusedInput(appWin), ch)
 			}
 		case "ime_preedit":
 			widgets.InputPreedit(focusedInput(appWin), ev.Text)
 		case "focus":
 			widgets.Focus(findNode(appWin, ev.NodeID))
 		case "backspace":
-			widgets.InputBackspace(focusedInput(appWin))
+			widgets.InputBackspaceAt(focusedInput(appWin))
 		case "key":
 			// 输入框剪贴板快捷键：Ctrl+V 粘贴 / Ctrl+C 复制 / Ctrl+X 剪切。
 			// 单行 Input 无光标定位与选区模型（InputChar 只能末尾追加），故
@@ -1235,7 +1241,8 @@ func Launch(build func() any) {
 				switch strings.ToLower(ev.Text) {
 				case "v":
 					if clip := rb.ClipboardGet(); clip != "" && n != nil {
-						setInputText(n, inputValueOf(n)+clip)
+						// 审计修复：粘贴插入到光标列（而非尾部追加）。
+						widgets.InputPasteAt(n, clip)
 					}
 				case "c":
 					if n != nil {
@@ -1245,6 +1252,7 @@ func Launch(build func() any) {
 					if n != nil {
 						rb.ClipboardSet(inputValueOf(n))
 						setInputText(n, "")
+						widgets.UnpinCaret()
 					}
 				}
 			}
@@ -1256,7 +1264,11 @@ func Launch(build func() any) {
 			}
 		case "click":
 			if n := findNode(appWin, ev.NodeID); n != nil {
-				widgets.Focus(n)
+				// 审计修复：点输入框时按 x 定位光标列（字符级），而非恒落末尾。
+				// focusInputAtPoint 负责找 input 祖先、扣 padding/border/icon 得局部 x。
+				if !focusInputAtPoint(win, appWin, n, float64(ev.X), float64(ev.Y)) {
+					widgets.Focus(n) // 非输入框：保持原有聚焦/失焦语义
+				}
 				n.DispatchBubble("onClick", scene.EventContext{
 					Raw: "rust-pointer",
 					Synthetic: &scene.SyntheticEvent{
@@ -1432,6 +1444,117 @@ func focusedInput(a *app.App) *scene.Node {
 	return widgets.FocusedInputIn(a.Instance().Root())
 }
 
+// focusInputAtPoint 处理输入框的字符级点击定位。
+//
+// 命中节点 n 可能是 input 内的 span（文本/光标），需向上找到 input 祖先；
+// 用最近一帧 DebugAllBoxes 的盒模型把绝对 x 换算成「文本内容起点」的局部 x
+// （扣 padding-left / border-left / 可选前置图标宽度），再交给 widgets.FocusAt。
+// 返回是否命中输入框（非输入框由调用方走默认 Focus 语义）。
+func focusInputAtPoint(win *rb.Window, a *app.App, hit *scene.Node, x, y float64) bool {
+	if hit == nil || a == nil || a.Instance() == nil {
+		return false
+	}
+	root := a.Instance().Root()
+	input := inputAncestorOf(root, hit)
+	if input == nil {
+		return false
+	}
+	localX := x
+	// 从后端最近一帧盒模型拿输入框左边缘与 padding，换算文本起点。
+	// DebugAllBoxes 一次点击调用一次，开销可忽略。
+	for _, b := range win.DebugAllBoxes() {
+		if kind, _ := b["kind"].(string); kind != "input" {
+			continue
+		}
+		bx, _ := toFloat(b["x"])
+		by, _ := toFloat(b["y"])
+		bw, _ := toFloat(b["w"])
+		bh, _ := toFloat(b["h"])
+		if x < bx || x > bx+bw || y < by || y > by+bh {
+			continue
+		}
+		padLeft, borderLeft := 0.0, 0.0
+		if pad, ok := b["padding"].([]any); ok && len(pad) == 4 {
+			padLeft, _ = toFloat(pad[3]) // [top,right,bottom,left]
+		}
+		if bd, ok := b["border"].([]any); ok && len(bd) == 4 {
+			borderLeft, _ = toFloat(bd[3])
+		}
+		localX = inputLocalX(x, bx, padLeft, borderLeft, widgets.InputHasIcon(input))
+		break
+	}
+	if localX < 0 {
+		localX = 0
+	}
+	return widgets.FocusAt(input, localX)
+}
+
+// inputAncestorOf 从 root 里找 hit 所在的 input 祖先（hit 自身或包含 hit 的 input 节点）。
+func inputAncestorOf(root, hit *scene.Node) *scene.Node {
+	if root == nil || hit == nil {
+		return nil
+	}
+	var found *scene.Node
+	var walk func(*scene.Node) bool
+	walk = func(n *scene.Node) bool {
+		if found != nil {
+			return true
+		}
+		if widgets.IsInput(n) && containsNode(n, hit) {
+			found = n
+			return true
+		}
+		for _, c := range n.Children {
+			if walk(c) {
+				return true
+			}
+		}
+		return false
+	}
+	walk(root)
+	return found
+}
+
+func containsNode(root, target *scene.Node) bool {
+	if root == nil {
+		return false
+	}
+	if root == target {
+		return true
+	}
+	for _, c := range root.Children {
+		if containsNode(c, target) {
+			return true
+		}
+	}
+	return false
+}
+
+// inputLocalX 把绝对点击 x 换算成输入框「文本内容起点」的局部 x。
+// 扣左边缘、padding-left、border-left，以及可选前置图标（15px + 与文本间距）。
+func inputLocalX(absX, boxX, padLeft, borderLeft float64, hasIcon bool) float64 {
+	left := boxX + padLeft + borderLeft
+	if hasIcon {
+		left += 15
+	}
+	if x := absX - left; x > 0 {
+		return x
+	}
+	return 0
+}
+
+func toFloat(v any) (float64, bool) {
+	switch x := v.(type) {
+	case float64:
+		return x, true
+	case float32:
+		return float64(x), true
+	case int:
+		return float64(x), true
+	}
+	return 0, false
+}
+
 // inputValueOf 读输入框节点当前 value（Input 模板写回根 Props["value"]）。
 func inputValueOf(n *scene.Node) string {
 	if n == nil || n.Props == nil {
@@ -1470,7 +1593,7 @@ func runOffscreen(build func() any, outDir string) error {
 	}
 	cfg := probe.OffscreenConfig{
 		Mode: probe.RenderModeGPUOffscreen, Width: 1180, Height: 780,
-		App: "vidpeek",
+		App:         "vidpeek",
 		Determinism: probe.DeterminismConfig{FixedClockUnixNano: 1700000000000000000, DPR: 1},
 	}
 	driver := probe.AppDriver(rb.NewGPUProbeDriver())
