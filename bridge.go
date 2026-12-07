@@ -1209,6 +1209,12 @@ func Launch(build func() any) {
 	win.SetDispatcher(func(ev rb.InputEvent) {
 		switch ev.Kind {
 		case "ime_commit":
+			// Ctrl/Alt 组合键（Ctrl+A/C/V/X）在无 IME 路径下也会回放字符
+			// （后端 to_text()），那些不是真实输入——剪贴板语义在 key 分支处理。
+			if strings.Contains(ev.Mods, "ctrl") || strings.Contains(ev.Mods, "alt") {
+				widgets.ClearPreedit()
+				break
+			}
 			widgets.ClearPreedit()
 			for _, ch := range ev.Text {
 				widgets.InputChar(focusedInput(appWin), ch)
@@ -1220,6 +1226,28 @@ func Launch(build func() any) {
 		case "backspace":
 			widgets.InputBackspace(focusedInput(appWin))
 		case "key":
+			// 输入框剪贴板快捷键：Ctrl+V 粘贴 / Ctrl+C 复制 / Ctrl+X 剪切。
+			// 单行 Input 无光标定位与选区模型（InputChar 只能末尾追加），故
+			// V=整段追加到末尾、C/X=取整个 value；X 额外清空（等同全选+剪切）。
+			// 后端 key 事件带 mods（"ctrl+shift+..." 子串），长按 repeat 忽略。
+			if strings.Contains(ev.Mods, "ctrl") && ev.Event != "repeat" {
+				n := focusedInput(appWin)
+				switch strings.ToLower(ev.Text) {
+				case "v":
+					if clip := rb.ClipboardGet(); clip != "" && n != nil {
+						setInputText(n, inputValueOf(n)+clip)
+					}
+				case "c":
+					if n != nil {
+						rb.ClipboardSet(inputValueOf(n))
+					}
+				case "x":
+					if n != nil {
+						rb.ClipboardSet(inputValueOf(n))
+						setInputText(n, "")
+					}
+				}
+			}
 			// F11 切换全屏（ESC 被后端硬编码为退出应用，不能用于退出全屏）。
 			// 只响应按下沿，避免长按 repeat 反复切换。
 			if ev.Text == "F11" && ev.Event != "repeat" {
@@ -1402,6 +1430,33 @@ func focusedInput(a *app.App) *scene.Node {
 		return nil
 	}
 	return widgets.FocusedInputIn(a.Instance().Root())
+}
+
+// inputValueOf 读输入框节点当前 value（Input 模板写回根 Props["value"]）。
+func inputValueOf(n *scene.Node) string {
+	if n == nil || n.Props == nil {
+		return ""
+	}
+	v, _ := n.Props["value"].(string)
+	return v
+}
+
+// setInputText 直接派发 onInput 把输入框文本整体置为 v（与 widgets 内部
+// dispatchText 同一事件口径；粘贴/剪切走这里一次派发，避免逐 rune 多次渲染）。
+func setInputText(n *scene.Node, v string) {
+	if n == nil {
+		return
+	}
+	fn, ok := n.Handler("onInput").(scene.Handler)
+	if !ok {
+		return
+	}
+	fn(scene.EventContext{
+		Synthetic: &scene.SyntheticEvent{
+			Type: scene.EvInput, NativeName: "onInput", Target: n,
+			Data: map[string]any{"text": v},
+		},
+	})
 }
 
 // runOffscreen 复用 GX 生成的同一份 build，走 GPU 离屏探针产出 PNG + 节点树。
