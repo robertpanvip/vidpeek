@@ -54,6 +54,11 @@ sig videoW = 772
 sig videoH = 434
 // 全屏状态（bridge 与 GX 共享，控制图标切换）
 sig fullscreen = false
+// AI 超分状态：idle / probing / running / done / error / needinstall / installing
+sig aiState = "idle"
+sig aiProgress = 0
+sig aiMsg = ""
+sig aiDevice = ""
 
 // ---- 配色 / 字号令牌（Apple 2025+ 深色语义）----
 const C_BG = "#0b0b0d"
@@ -246,6 +251,21 @@ func toggleFullscreen() {
     fullscreen = ToggleFullscreen()
 }
 
+// AI 超分：idle/done 时探测并启动；running/probing/installing 时取消；
+// needinstall 时一键安装 torch（装完自动接着超分）。
+// 关键：GX 里 signal 读取必须内联进 JSX/表达式，不能用 let 包成静态快照。
+func toggleAIUpscale() {
+    if aiState == "running" || aiState == "probing" || aiState == "installing" {
+        CancelAIUpscale()
+        return
+    }
+    if aiState == "needinstall" {
+        InstallAIDeps()
+        return
+    }
+    StartAIUpscale()
+}
+
 func setThreads(n int) { threads = n }
 
 // ---- 小组件 ----
@@ -280,11 +300,9 @@ func SourceRow(props scene.Props) *scene.Instance {
 
 func EpisodeChip(props scene.Props) *scene.Instance {
     let idx = scene.get[int](props, "idx")()
-    let chosen = idx == currentEp
-    let bg = PickStr(chosen, C_ACCENT, C_SURFACE)
-    let fg = PickStr(chosen, "#ffffff", C_TEXT2)
-    return <div gx-role="button" onClick={() => selectEp(idx)} bg={bg} border-radius={R_SMALL} corner-style={SQUI} height="30" flex-direction="column" align-items="center" justify-content="center" width="100%">
-        <span color={fg} font-size="11" weight="bold">{fmt.sprint(idx + 1)}</span>
+    // currentEp 是 signal：比较必须内联进 JSX，不能用 let 包成静态快照（否则高亮不随切集刷新）。
+    return <div gx-role="button" onClick={() => selectEp(idx)} bg={PickStr(idx == currentEp, C_ACCENT, C_SURFACE)} border-radius={R_SMALL} corner-style={SQUI} height="30" flex-direction="column" align-items="center" justify-content="center" width="100%">
+        <span color={PickStr(idx == currentEp, "#ffffff", C_TEXT2)} font-size="11" weight="bold">{fmt.sprint(idx + 1)}</span>
     </div>
 }
 
@@ -431,6 +449,12 @@ func Stage(props scene.Props) *scene.Instance {
                 }
                 <div gx-role="button" onClick={cycleRate} bg="#ffffff14" border-radius="999" padding="4 9">
                     <span color={C_TEXT} font-size="11" weight="bold">{fmt.sprint(rate, "×")}</span>
+                </div>
+                // AI 超分按钮：文案/颜色随 aiState 内联响应；running/installing 显示进度，点击可取消；
+                // needinstall 时高亮引导一键安装。signal 必须内联，不能 let 成静态快照。
+                <div gx-role="button" onClick={toggleAIUpscale} bg={PickStr(aiState == "needinstall", C_ACCENT + "38", PickStr(aiState == "done", C_ACCENT + "30", PickStr(aiState == "error", "#ff453a24", PickStr(aiState == "running" || aiState == "probing" || aiState == "installing", C_ORANGE + "24", "#ffffff14"))))} border={PickStr(aiState == "needinstall" || aiState == "done", C_ACCENT + "80", C_GLASS_EDGE)} border-width="1" border-radius="999" padding="4 9" flex-direction="row" align-items="center" gap="5" title={PickStr(aiMsg == "", "AI 超分 · 3D 动漫纹理重建（2×）", aiMsg)}>
+                    {IcoAI()}
+                    <span color={PickStr(aiState == "needinstall" || aiState == "done", C_ACCENT, PickStr(aiState == "error", C_RED, PickStr(aiState == "running" || aiState == "probing" || aiState == "installing", C_ORANGE, C_TEXT)))} font-size="11" weight="bold">{PickStr(aiState == "needinstall", "一键安装 AI 运行时", PickStr(aiState == "done", "超清已就绪", PickStr(aiState == "error", "超分失败", PickStr(aiState == "probing", "探测中…", PickStr(aiState == "installing", fmt.sprint(aiProgress, "% 安装中"), PickStr(aiState == "running", fmt.sprint(aiProgress, "%"), "AI 超分 2×"))))))}</span>
                 </div>
                 if playDuration > 0 {
                     <span color={C_TEXT2} font-size="11">{fmt.sprint(FmtTime(playTime), " / ", FmtTime(playDuration))}</span>

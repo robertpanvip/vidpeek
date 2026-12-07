@@ -136,6 +136,17 @@ bash build.sh          # gox build main.gx → main.go，再 go build → ./vidp
    `直链 → 结构化数据(JSON-LD/og:video/内嵌播放列表) → 页面标签/内联 → 苹果CMS加密 → HLS/DASH清单 → 浏览器渲染兜底`。
    精确策略在前、宽泛正则兜底；绝大多数站点纯 HTTP 即可命中，不用启动 WebView2/无头浏览器。
    解析状态栏显示本次命中方式（如「苹果CMS加密 · 找到 1 个视频源」）。
+5. **AI 超分（3D 动漫纹理重建 2×）**：控制条闪光按钮，对已缓存的本地视频逐帧超分，
+   生成 1920×1080 超清版后自动切换播放。用 Real-ESRGAN x2（23 层 RRDB），针对 3D 渲染画面
+   的光影/材质纹理做重建；**运行时自动检测 CUDA**——有 GPU 走半精度全速推理，无 GPU 降级 CPU
+   （慢但可用）。首次使用自动从镜像下载约 64MB 模型（分块 + 断点续传），无需手动准备。
+   - **一键安装 AI 运行时**：torch 体积约 1-2GB，无法随 app 内置。缺依赖时按钮变成蓝色
+     「一键安装 AI 运行时」，点击后 pip 自动装 `torch + pillow + numpy`（默认清华 PyPI 镜像，
+     其 torch wheel 自带 CUDA，N 卡即可吃到 GPU），装完自动接着超分，全程无需命令行。
+     想换镜像设 `GX_AI_PIP_INDEX=https://...`；离线/Conda 环境可自行装好后设 `GX_AI_PYTHON`。
+   - 仍需本机有 `ffmpeg`/`ffprobe` 并在 PATH（用于解码/编码视频帧）。
+   - 指定解释器：`GX_AI_PYTHON=/path/to/python`；指定模型：`VIDPEEK_SR_MODEL=/path/RealESRGAN_x2.pth`。
+   - 实现见 `ai_upscale.py`（引擎，`--install-deps`/`--probe`/`--ensure-model`）与 `bridge.go`（进程管理/进度回投/切换播放）。
 
 后续计划：
 

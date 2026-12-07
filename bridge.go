@@ -15,14 +15,17 @@ package main
 // 的运行时链路；引擎与 downloader 组件共用同一套多线程 Range 分块与断点续传。
 
 import (
+	"bufio"
 	"encoding/json"
 	"flag"
 	"fmt"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	rb "github.com/gox-projects/gox-backend/rust/go"
@@ -233,6 +236,10 @@ func ParseEpisodesAsync(raw string) {
 // SelectEpisodeAsync 选中一集。直链直接用；剧集页则抓该页提取视频源（优先 m3u8）
 // 再回投。epTitle 展示在舞台，idx 用于上一集/下一集定位。
 func SelectEpisodeAsync(ep sniffer.Episode, idx int) {
+	if RecordDemoMode() {
+		RecordDemoSelectEpisode(idx)
+		return
+	}
 	CloseStreamProxy() // 切集：释放上一集的多段缓冲
 	_ = signal.Safe(func() {
 		currentEp(idx)
@@ -386,6 +393,530 @@ func DemoEntries() []sniffer.Entry {
 // DemoVideoURL 返回用于演示/离屏截图的本地样片路径（GX_DEMO_VIDEO 指定）。
 // 离屏模式下让 <video> 节点真实出现在场景树，便于验证 16:9 舞台布局。
 func DemoVideoURL() string { return os.Getenv("GX_DEMO_VIDEO") }
+
+// ---- 录制演示模式（GX_RECORD_DEMO）----
+//
+// 仅用于录屏演示「播放网站视频 → 切第1集 → 切集数」的完整交互，正常用户不启用。
+// 背景：omofuna 的真实片源是 HEVC 1920×1080，在无 GPU 的 Xvfb 录制环境里
+// ffmpeg 实时转 RGBA 过慢导致黑屏；演示用样片是从该站点真实视频转码的 h264
+// 小分辨率副本（内容仍是那个网站的真实画面），保证录制时光滑出帧。
+// 样片路径由 GX_RECORD_EP1 / GX_RECORD_EP50 指定；未设置时本模式不生效。
+const recordDemoTitle = "牧神记"
+
+func RecordDemoMode() bool {
+	return os.Getenv("GX_RECORD_DEMO") != ""
+}
+
+func recordSample(ep int) string {
+	if ep == 1 {
+		return os.Getenv("GX_RECORD_EP1")
+	}
+	return os.Getenv("GX_RECORD_EP50")
+}
+
+// RecordDemoInit 在真实窗口下注入一整套「已解析出片源」的演示状态，并起播指定集。
+func RecordDemoInit() {
+	ep1, ep50 := recordSample(1), recordSample(50)
+	if ep1 == "" && ep50 == "" {
+		return
+	}
+	eps := make([]sniffer.Episode, 131)
+	for i := range eps {
+		eps[i] = sniffer.Episode{
+			Title: fmt.Sprintf("第%d集", i+1),
+			URL: fmt.Sprintf("https://www.omofuna.com/anime/4d99d345ec44951e827d6ea1/play/1/%d.html", i+1),
+			Index: i + 1,
+		}
+	}
+	src := ep50
+	if src == "" {
+		src = ep1
+	}
+	_ = signal.Safe(func() {
+		pageURL("https://www.omofuna.com/anime/4d99d345ec44951e827d6ea1/play/1/50.html")
+		mediaTitle(recordDemoTitle)
+		candidates([]sniffer.Entry{{URL: src, Format: "mp4", Source: "video", Label: "牧神记 · 第50集"}})
+		selectedURL(src)
+		selectedLabel("第50集")
+		selectedFmt("MP4")
+		parseMsg("1 个片源 · 苹果CMS加密")
+		parseBy("苹果CMS加密")
+		episodes(eps)
+		currentEp(49)
+		epTitle("第50集")
+		dlState("done")
+		dlPercent(100)
+		dlSpeed("8.4 MB/s")
+		dlBytes("本地就绪")
+		videoSrc(src)
+		playing(true)
+	})
+	go func() {
+		time.Sleep(900 * time.Millisecond)
+		if vidHandle != nil {
+			vidHandle.Play()
+		}
+		// GX_RECORD_AUTO=1：按时间轴自动切集，供无人值守录屏使用（GUI 点击在无 WM 的 Xvfb 下不可靠）。
+		// 时间轴：0s 第50集 → 45s 第1集 → 95s 第2集 → 145s 第3集，切集间隔留足便于录制中看清。
+		if os.Getenv("GX_RECORD_AUTO") == "1" {
+			time.Sleep(45 * time.Second)
+			RecordDemoSelectEpisode(0) // 切第1集
+			time.Sleep(50 * time.Second)
+			RecordDemoSelectEpisode(1) // 切第2集
+			time.Sleep(50 * time.Second)
+			RecordDemoSelectEpisode(2) // 切第3集
+		}
+	}()
+}
+
+// RecordDemoSelectEpisode 演示模式下切集：只换本地样片 + 标题，不走网络解析。
+func RecordDemoSelectEpisode(idx int) {
+	src := recordSample(idx + 1)
+	if src == "" {
+		src = recordSample(50)
+	}
+	if src == "" {
+		return
+	}
+	label := fmt.Sprintf("第%d集", idx+1)
+	_ = signal.Safe(func() {
+		currentEp(idx)
+		epTitle(label)
+		selectedLabel(label)
+		videoSrc("")
+		playing(false)
+	})
+	time.Sleep(350 * time.Millisecond)
+	_ = signal.Safe(func() {
+		videoSrc(src)
+		playing(true)
+	})
+	go func() {
+		time.Sleep(700 * time.Millisecond)
+		if vidHandle != nil {
+			vidHandle.Play()
+		}
+	}()
+}
+
+// ---- AI 超分（Real-ESRGAN x2，GPU 自适应，3D 动漫纹理重建）----
+//
+// 设计：GX 的 <video> 无法插入实时滤镜，所以走离线管线——对已缓存的本地视频
+// 逐帧超分，生成 2× 超清文件后切换播放。ai_upscale.py 运行时检测 CUDA：有 GPU
+// 用半精度全速；无 GPU 降级 CPU（慢但可用），不会让用户在无卡机器上崩掉。
+//
+// 进度协议： python stdout 每行 "PROBE {json}" / "INFO ..." / "PROGRESS n" /
+// "DONE path" / "ERROR ..."，本文件启动子进程后逐行扫描，回投 GX signal。
+
+var (
+	aiCmd     *exec.Cmd
+	aiMu      sync.Mutex
+	aiProcDir string // 当前超分进程工作目录（用于定位脚本）
+)
+
+// aiProbe 是 ai_upscale.py --probe 返回的环境快照。
+type aiProbe struct {
+	Python    string  `json:"python"`
+	Torch     string  `json:"torch"`
+	CUDA      bool    `json:"cuda"`
+	Device    string  `json:"device"`
+	VRAMGB    float64 `json:"vram_gb"`
+	DepsOk    bool    `json:"deps_ok"`     // torch/pillow/numpy 是否齐全
+	DepsError string  `json:"deps_error"`  // 缺依赖原因（如 No module named 'torch'）
+	Model     bool    `json:"model"`
+	ModelPath string  `json:"model_path"`
+	FFmpeg    bool    `json:"ffmpeg"`
+	FFprobe   bool    `json:"ffprobe"`
+	Error     string  `json:"error"`
+}
+
+// findPython 找一个能用的 python 解释器。
+// 优先 GX_AI_PYTHON（用户机器用 Conda/venv 时可指向带 torch 的解释器），
+// 再退化到 PATH 里的 python3 / python / py。
+func findPython() string {
+	if p := os.Getenv("GX_AI_PYTHON"); p != "" {
+		if _, err := os.Stat(p); err == nil {
+			return p
+		}
+		if resolved, err := exec.LookPath(p); err == nil {
+			return resolved
+		}
+	}
+	for _, name := range []string{"python3", "python", "py"} {
+		if p, err := exec.LookPath(name); err == nil {
+			return p
+		}
+	}
+	return ""
+}
+
+// aiScript 定位 ai_upscale.py：优先可执行文件同目录，回退当前工作目录。
+func aiScript() string {
+	dir := "."
+	if exe, err := os.Executable(); err == nil {
+		dir = filepath.Dir(exe)
+	}
+	cand := filepath.Join(dir, "ai_upscale.py")
+	if _, err := os.Stat(cand); err == nil {
+		return cand
+	}
+	if _, err := os.Stat("ai_upscale.py"); err == nil {
+		abs, _ := filepath.Abs("ai_upscale.py")
+		return abs
+	}
+	return ""
+}
+
+// AIDestFor 由本地缓存路径生成超清文件路径（同名加 .ai2x 后缀）。
+func AIDestFor(src string) string {
+	ext := filepath.Ext(src)
+	base := strings.TrimSuffix(src, ext)
+	return base + ".ai2x" + ext
+}
+
+// AISourceFile 返回当前可用于超分的本地文件：优先 videoPath（已缓存），
+// 回退 videoSrc 若是本地绝对路径。返回空串表示还没有本地片源。
+func AISourceFile() string {
+	for _, p := range []string{videoPath(), videoSrc()} {
+		if p != "" && filepath.IsAbs(p) {
+			if st, err := os.Stat(p); err == nil && st.Size() > 0 {
+				return p
+			}
+		}
+	}
+	return ""
+}
+
+// StartAIUpscale 探测环境并启动超分。整个流程在后台 goroutine 里跑，
+// 所有 UI 回投经 signal.Safe 投递到 UI 线程。
+func StartAIUpscale() {
+	aiMu.Lock()
+	if aiCmd != nil {
+		aiMu.Unlock()
+		return // 已在运行
+	}
+	aiMu.Unlock()
+
+	py := findPython()
+	script := aiScript()
+	if py == "" || script == "" {
+		_ = signal.Safe(func() {
+			aiState("error")
+			aiMsg("未找到 Python 或 ai_upscale.py（需 Python3 + torch）")
+		})
+		return
+	}
+
+	_ = signal.Safe(func() {
+		aiState("probing")
+		aiProgress(0)
+		aiMsg("正在探测 GPU 与模型…")
+	})
+
+	go runAIUpscale(py, script)
+}
+
+// downloadAIModel 后台下载模型，复用 stdout 协议回投进度；返回是否成功。
+func downloadAIModel(py, script string) bool {
+	cmd := exec.Command(py, script, "--ensure-model")
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		postAIError("无法启动模型下载: " + err.Error())
+		return false
+	}
+	cmd.Stderr = cmd.Stdout
+	if err := cmd.Start(); err != nil {
+		postAIError("启动模型下载失败: " + err.Error())
+		return false
+	}
+	aiMu.Lock()
+	aiCmd = cmd
+	aiMu.Unlock()
+
+	scanner := bufio.NewScanner(stdout)
+	scanner.Buffer(make([]byte, 64*1024), 64*1024)
+	ok := false
+	errMsg := ""
+	for scanner.Scan() {
+		ln := strings.TrimSpace(scanner.Text())
+		if strings.HasPrefix(ln, "PROGRESS ") {
+			pct, _ := strconv.Atoi(strings.TrimSpace(strings.TrimPrefix(ln, "PROGRESS ")))
+			_ = signal.Safe(func() { aiProgress(pct / 4) }) // 下载占前 25% 观感
+		} else if strings.HasPrefix(ln, "INFO ") {
+			msg := strings.TrimPrefix(ln, "INFO ")
+			_ = signal.Safe(func() { aiMsg(msg) })
+		} else if strings.HasPrefix(ln, "DONE ") {
+			ok = true
+		} else if strings.HasPrefix(ln, "ERROR ") {
+			errMsg = strings.TrimPrefix(ln, "ERROR ")
+		}
+	}
+	_ = cmd.Wait()
+	aiMu.Lock()
+	aiCmd = nil
+	aiMu.Unlock()
+	if errMsg != "" || !ok {
+		postAIError("模型下载失败: " + firstLine(errMsg))
+		return false
+	}
+	_ = signal.Safe(func() { aiMsg("模型就绪") })
+	return true
+}
+
+// InstallAIDeps 一键安装 torch/pillow/numpy。安装成功后自动重跑探测与超分，
+// 让用户点一次按钮就走完「安装 → 超分 → 播放」全流程。
+func InstallAIDeps() {
+	aiMu.Lock()
+	if aiCmd != nil {
+		aiMu.Unlock()
+		return
+	}
+	aiMu.Unlock()
+	py, script := findPython(), aiScript()
+	if py == "" || script == "" {
+		postAIError("未找到 Python（可设 GX_AI_PYTHON 指向带 pip 的解释器）")
+		return
+	}
+
+	_ = signal.Safe(func() {
+		aiState("installing")
+		aiProgress(15)
+		aiMsg("正在安装 AI 运行时（torch 约 1-2GB）…")
+	})
+	go func() {
+		cmd := exec.Command(py, script, "--install-deps")
+		stdout, err := cmd.StdoutPipe()
+		if err != nil {
+			postAIError("无法启动安装: " + err.Error())
+			return
+		}
+		cmd.Stderr = cmd.Stdout
+		if err := cmd.Start(); err != nil {
+			postAIError("启动安装失败: " + err.Error())
+			return
+		}
+		aiMu.Lock()
+		aiCmd = cmd
+		aiMu.Unlock()
+
+		scanner := bufio.NewScanner(stdout)
+		scanner.Buffer(make([]byte, 64*1024), 64*1024)
+		ok := false
+		errMsg := ""
+		for scanner.Scan() {
+			ln := strings.TrimSpace(scanner.Text())
+			if strings.HasPrefix(ln, "PROGRESS ") {
+				pct, _ := strconv.Atoi(strings.TrimSpace(strings.TrimPrefix(ln, "PROGRESS ")))
+				_ = signal.Safe(func() { aiProgress(pct) })
+			} else if strings.HasPrefix(ln, "INFO ") {
+				msg := strings.TrimPrefix(ln, "INFO ")
+				_ = signal.Safe(func() { aiMsg(msg) })
+			} else if strings.HasPrefix(ln, "DONE ") {
+				ok = true
+			} else if strings.HasPrefix(ln, "ERROR ") {
+				errMsg = strings.TrimPrefix(ln, "ERROR ")
+			}
+		}
+		_ = cmd.Wait()
+		aiMu.Lock()
+		aiCmd = nil
+		aiMu.Unlock()
+
+		if !ok || errMsg != "" {
+			postAIError("安装失败: " + firstLine(errMsg))
+			return
+		}
+		_ = signal.Safe(func() {
+			aiState("idle")
+			aiMsg("AI 运行时就绪，正在开始超分…")
+		})
+		// 无缝衔接：装完自动重跑超分（会重新探测到 CUDA 并全速推理）。
+		time.Sleep(400 * time.Millisecond)
+		StartAIUpscale()
+	}()
+}
+
+// runAIUpscale 在后台执行：探测 -> 超分 -> 切换播放。
+func runAIUpscale(py, script string) {
+	// 1) 探测环境
+	probeOut, err := exec.Command(py, script, "--probe").CombinedOutput()
+	if err != nil {
+		postAIError("环境探测失败: " + firstLine(string(probeOut)))
+		return
+	}
+	var pr aiProbe
+	line := jsonLine(string(probeOut), "PROBE")
+	if line == "" || json.Unmarshal([]byte(line), &pr) != nil {
+		postAIError("无法解析探测结果")
+		return
+	}
+	if pr.Error != "" {
+		postAIError(pr.Error)
+		return
+	}
+	if !pr.FFmpeg || !pr.FFprobe {
+		postAIError("缺少 ffmpeg（请先安装并加入 PATH）")
+		return
+	}
+	// torch/pillow/numpy 缺失：不报错，回投 needinstall 让按钮变成「一键安装」。
+	if !pr.DepsOk {
+		_ = signal.Safe(func() {
+			aiState("needinstall")
+			aiProgress(0)
+			aiMsg("缺少 AI 运行时（torch）：点按钮一键安装，约 1-2GB")
+		})
+		return
+	}
+	// 模型缺失：自动下载（分块 + 断点续传），用户机器首次使用时无感准备。
+	if !pr.Model {
+		_ = signal.Safe(func() {
+			aiState("probing")
+			aiMsg("首次使用：正在下载 AI 模型（约 64MB）…")
+		})
+		if !downloadAIModel(py, script) {
+			return // 失败已回投
+		}
+	}
+	devName := pr.Device
+	if !pr.CUDA {
+		devName = "CPU（无 CUDA，超分较慢）"
+	}
+	_ = signal.Safe(func() {
+		aiDevice(devName)
+		aiMsg("设备: " + devName)
+	})
+
+	// 2) 找本地片源
+	src := AISourceFile()
+	if src == "" {
+		postAIError("请先等待本地缓存完成，再超分")
+		return
+	}
+	dst := AIDestFor(src)
+	// 已超分过：直接切换播放，跳过推理
+	if st, err := os.Stat(dst); err == nil && st.Size() > 0 {
+		aiSwitchTo(dst, "超清版已就绪（复用缓存）")
+		return
+	}
+
+	// 3) 启动超分：--device auto 让脚本按 CUDA 自动选半精度或 CPU。
+	cmd := exec.Command(py, script, src, dst, "--scale", "2", "--device", "auto")
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		postAIError("无法启动超分: " + err.Error())
+		return
+	}
+	cmd.Stderr = cmd.Stdout // 错误也进同一管道，统一解析
+	if err := cmd.Start(); err != nil {
+		postAIError("启动超分失败: " + err.Error())
+		return
+	}
+	aiMu.Lock()
+	aiCmd = cmd
+	aiMu.Unlock()
+
+	_ = signal.Safe(func() {
+		aiState("running")
+		aiProgress(0)
+		aiMsg("AI 超分中 · " + devName)
+	})
+
+	// 4) 扫描进度协议
+	scanner := bufio.NewScanner(stdout)
+	scanner.Buffer(make([]byte, 64*1024), 64*1024)
+	donePath := ""
+	errMsg := ""
+	for scanner.Scan() {
+		ln := strings.TrimSpace(scanner.Text())
+		if strings.HasPrefix(ln, "PROGRESS ") {
+			pct, _ := strconv.Atoi(strings.TrimSpace(strings.TrimPrefix(ln, "PROGRESS ")))
+			_ = signal.Safe(func() { aiProgress(pct) })
+		} else if strings.HasPrefix(ln, "INFO ") {
+			msg := strings.TrimPrefix(ln, "INFO ")
+			_ = signal.Safe(func() { aiMsg(msg) })
+		} else if strings.HasPrefix(ln, "DONE ") {
+			donePath = strings.TrimSpace(strings.TrimPrefix(ln, "DONE "))
+		} else if strings.HasPrefix(ln, "ERROR ") {
+			errMsg = strings.TrimPrefix(ln, "ERROR ")
+		}
+	}
+	_ = cmd.Wait()
+	aiMu.Lock()
+	aiCmd = nil
+	aiMu.Unlock()
+
+	if errMsg != "" {
+		postAIError(errMsg)
+		return
+	}
+	if donePath == "" {
+		// 被取消（进程被 kill）时静默回到 idle
+		_ = signal.Safe(func() {
+			if aiState() == "running" {
+				aiState("idle")
+				aiMsg("已取消超分")
+			}
+		})
+		return
+	}
+	aiSwitchTo(donePath, "AI 超分完成 · 已切换到超清版")
+}
+
+// aiSwitchTo 超分完成后切换播放源到超清文件。
+func aiSwitchTo(path, msg string) {
+	_ = signal.Safe(func() {
+		videoSrc(path)
+		aiState("done")
+		aiProgress(100)
+		aiMsg(msg)
+		playing(true)
+	})
+	go func() {
+		time.Sleep(350 * time.Millisecond)
+		if vidHandle != nil {
+			vidHandle.Play()
+		}
+	}()
+}
+
+// CancelAIUpscale 终止正在进行的超分进程。
+func CancelAIUpscale() {
+	aiMu.Lock()
+	cmd := aiCmd
+	aiMu.Unlock()
+	if cmd != nil && cmd.Process != nil {
+		_ = cmd.Process.Kill()
+	}
+	_ = signal.Safe(func() {
+		aiState("idle")
+		aiMsg("已取消超分")
+	})
+}
+
+func postAIError(msg string) {
+	_ = signal.Safe(func() {
+		aiState("error")
+		aiMsg(msg)
+	})
+}
+
+// jsonLine 从多行输出里取第一条以 prefix 开头的整行内容。
+func jsonLine(out, prefix string) string {
+	for _, ln := range strings.Split(out, "\n") {
+		ln = strings.TrimSpace(ln)
+		if strings.HasPrefix(ln, prefix+" ") {
+			return strings.TrimSpace(strings.TrimPrefix(ln, prefix+" "))
+		}
+	}
+	return ""
+}
+
+func firstLine(s string) string {
+	if i := strings.IndexAny(s, "\r\n"); i >= 0 {
+		return strings.TrimSpace(s[:i])
+	}
+	return strings.TrimSpace(s)
+}
 
 // ---- 本地多段缓冲代理（播放走它，实现边下边播）----
 
@@ -595,6 +1126,7 @@ func IcoSVG(svg, size, color string) *scene.Instance {
 // 供全屏按钮按状态择一渲染（进入=箭头向外，退出=箭头向内）。
 func IcoFullscreen() *scene.Instance     { return IcoSVG(svgFullscreenEnter, "15", "#f5f5f7") }
 func IcoExitFullscreen() *scene.Instance { return IcoSVG(svgFullscreenExit, "15", "#f5f5f7") }
+func IcoAI() *scene.Instance             { return IcoSVG(svgAISparkles, "14", "#f5f5f7") }
 
 // VideoRate 通过 ref 设置倍速。
 func VideoRate(r float64) {
@@ -742,6 +1274,20 @@ func Launch(build func() any) {
 			time.Sleep(600 * time.Millisecond)
 			if vidHandle != nil {
 				vidHandle.Play()
+			}
+		}()
+	}
+	// 录制演示模式：注入完整「已解析 + 播放中 + 剧集列表」状态，
+	// 供录屏展示播放网站视频与切集交互（GX_RECORD_DEMO + 样片路径）。
+	if RecordDemoMode() {
+		go func() {
+			time.Sleep(800 * time.Millisecond)
+			RecordDemoInit()
+			// GX_AI_DEMO=1：录制模式下自动触发一次 AI 超分，用于验证按钮→探测→
+			// 进度→切换的完整 UI 链路。仅演示钩子，正常启动不生效。
+			if os.Getenv("GX_AI_DEMO") == "1" {
+				time.Sleep(1200 * time.Millisecond)
+				StartAIUpscale()
 			}
 		}()
 	}

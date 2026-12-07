@@ -18,6 +18,9 @@ import (
 const (
 	svgFullscreenEnter = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 8 L3 3 M3 8 V3 H8"/><path d="M16 8 L21 3 M21 8 V3 H16"/><path d="M16 16 L21 21 M21 16 V21 H16"/><path d="M8 16 L3 21 M3 16 V21 H8"/></svg>`
 	svgFullscreenExit  = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3 L8 8 M8 3 V8 H3"/><path d="M21 3 L16 8 M16 3 V8 H21"/><path d="M21 21 L16 16 M16 21 V16 H21"/><path d="M3 21 L8 16 M8 21 V16 H3"/></svg>`
+
+	// AI 超分图标：魔法闪光（Sparkles，Lucide 风格），象征 AI 画质增强。
+	svgAISparkles = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l1.6 4.4L18 9l-4.4 1.6L12 15l-1.6-4.4L6 9l4.4-1.6L12 3z"/><path d="M19 14l.8 2.2L22 17l-2.2.8L19 20l-.8-2.2L16 17l2.2-.8L19 14z"/><path d="M5 2l.6 1.6L7 4l-1.4.4L5 6l-.6-1.6L3 4l1.4-.4L5 2z"/></svg>`
 )
 
 // fullscreenState 是 GX 侧唯一可信的全屏状态源（UI 图标据此切换）。
