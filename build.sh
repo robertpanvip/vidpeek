@@ -27,15 +27,21 @@ if [ ! -f app.syso ]; then
   go run github.com/akavel/rsrc@v0.10.2 -ico vidpeek.ico -o app.syso
 fi
 
-go build -ldflags="-s -w -H=windowsgui" -o vidpeek .
+# 输出名按目标平台带 .exe（Windows 产物名固定 vidpeek.exe，PE 补丁与打包依赖此名）
+if [ "$(go env GOOS 2>/dev/null || echo windows)" = "windows" ]; then
+  OUT=vidpeek.exe
+else
+  OUT=vidpeek
+fi
+go build -ldflags="-s -w -H=windowsgui" -o "$OUT" .
 
 # Windows GUI 子系统：cgo 走外部链接，Go 链接器对 PE 只在内链时设置 Subsystem
 # （pe.go），hostlink 不给 gcc 传 --subsystem，-extldflags=-mwindows 也会被忽略
 # ——双击仍会带出 cmd 黑框。这里后处理把 PE Optional Header 的 Subsystem
 # 字段 2(CONSOLE)→3(WINDOWS_GUI)，offset = pe(0x3c) + 4 + 20(COFF) + 68。
-python - <<'PY'
-import struct
-p = 'vidpeek.exe'
+python - "$OUT" <<'PY'
+import struct, sys
+p = sys.argv[1]
 d = bytearray(open(p, 'rb').read())
 pe = struct.unpack_from('<I', d, 0x3c)[0]
 sub = pe + 0x5c
