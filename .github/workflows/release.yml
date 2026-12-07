@@ -1,0 +1,155 @@
+name: Release (Windows x64)
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      # go.mod 用相对路径 replace 指向 ../gox-core 与 ../gox-backend，三仓须并排检出
+      - name: Checkout vidpeek
+        uses: actions/checkout@v4
+        with:
+          path: vidpeek
+
+      - name: Checkout gox-core
+        uses: actions/checkout@v4
+        with:
+          repository: robertpanvip/gox-core
+          path: gox-core
+
+      - name: Checkout gox-backend
+        uses: actions/checkout@v4
+        with:
+          repository: gox-projects/gox-backend
+          path: gox-backend
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.27'
+
+      - name: Setup Rust (nightly + windows-gnu target)
+        uses: dtolnay/rust-toolchain@nightly
+        with:
+          targets: x86_64-pc-windows-gnu
+          components: llvm-tools
+
+      - name: Cargo cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: gox-backend/rust/rust
+
+      - name: Setup mingw-w64 gcc (cgo 外部链接)
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW64
+          update: false
+          release: false
+          install: mingw-w64-x86_64-gcc
+
+      # Rust 静态库必须用 windows-gnu 目标（MSVC CRT 与 mingw gcc 不兼容）；
+      # LTO fat archive 携带 .llvmbc/.llvmcmd 段，cgo 安全检查会拒绝，需剥除；
+      # rust-objcopy（LLVM 版）对归档操作保序，mingw objcopy 会打乱 fat archive 成员。
+      # cgo 指令固定从 gox-backend/rust/rust/target/release/ 链接（ffi.go ${SRCDIR}/../rust）。
+      - name: Build Rust static backend
+        run: |
+          cd gox-backend/rust/rust
+          cargo build --release --target x86_64-pc-windows-gnu
+          OC=$(find "$(rustc --print sysroot)" -name rust-objcopy.exe | head -1)
+          LIB=$(find .. -path '*x86_64-pc-windows-gnu/release/libgxbackend_rust.a' | head -1)
+          echo "lib: $LIB"
+          "$OC" --remove-section=.llvmbc --remove-section=.llvmcmd "$LIB"
+          mkdir -p target/release
+          cp "$LIB" target/release/libgxbackend_rust.a
+
+      # wglcompat.dll：纯转发 DLL（裸名 → opengl32.wgl*）。Win11 22H2 起
+      # opengl32.dll 移除裸名导出，加载器找不到 ChoosePixelFormat 等符号导致
+      # exe 秒退（0xC0000139）。需 MSVC link.exe（GNU ld 不支持 PE 转发器语法）。
+      - name: Build wglcompat forwarding DLL (MSVC)
+        uses: ilammy/msvc-dev-cmd@v1
+
+      - name: Link wglcompat.dll + import lib
+        run: |
+          cat > vidpeek/wglcompat.def <<'EOF'
+          LIBRARY wglcompat.dll
+          EXPORTS
+              ChoosePixelFormat=opengl32.wglChoosePixelFormat
+              DescribePixelFormat=opengl32.wglDescribePixelFormat
+              GetPixelFormat=opengl32.wglGetPixelFormat
+              SetPixelFormat=opengl32.wglSetPixelFormat
+              SwapBuffers=opengl32.wglSwapBuffers
+          EOF
+          link -def:vidpeek/wglcompat.def -noentry -machine:x64 -out:vidpeek/wglcompat.dll
+          lib  -def:vidpeek/wglcompat.def -machine:x64 -out:vidpeek/wglcompat.lib
+
+      # build.sh 完成：gox 编译器构建 → main.gx 转译 → 图标资源(app.syso 已提交)
+      # → go build (cgo, windowsgui ldflags) → PE Subsystem 2→3 补丁（Go 外部链接
+      # 时不设置子系统，否则双击弹 cmd 黑框）。
+      - name: Build vidpeek.exe
+        run: |
+          export PATH="/c/msys64/mingw64/bin:$PATH"
+          export CGO_ENABLED=1 GOWORK=off
+          cd vidpeek
+          export CGO_LDFLAGS="-L$(cygpath -m "$PWD") -lwglcompat -lopengl32 -ld3dcompiler_47 -limm32 -ldwmapi -lntdll"
+          bash build.sh
+
+      - name: Verify PE subsystem + resources
+        run: |
+          cd vidpeek
+          python - <<'PY'
+          import struct
+          d = open('vidpeek.exe', 'rb').read()
+          pe = struct.unpack_from('<I', d, 0x3c)[0]
+          nsec = struct.unpack_from('<H', d, pe + 6)[0]
+          optsz = struct.unpack_from('<H', d, pe + 20)[0]
+          sub = struct.unpack_from('<H', d, pe + 0x5c)[0]
+          rsrc = any(
+              d[pe + 24 + optsz + i * 40: pe + 24 + optsz + i * 40 + 8].rstrip(b'\0') == b'.rsrc'
+              for i in range(nsec))
+          assert sub == 3, f'PE subsystem={sub} (expected 3/WINDOWS_GUI)'
+          assert rsrc, 'missing .rsrc section (icon not embedded)'
+          print(f'OK: subsystem=WINDOWS_GUI, icon embedded, size={len(d)}')
+          PY
+
+      - name: Package
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          cd vidpeek
+          NAME="VidPeek-${TAG}-windows-x64"
+          mkdir -p "../pkg/${NAME}"
+          cp vidpeek.exe wglcompat.dll "../pkg/${NAME}/"
+          cd ../pkg
+          powershell -NoProfile -Command "Compress-Archive -Path '${NAME}' -DestinationPath '${NAME}.zip' -Force"
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: VidPeek-windows-x64
+          path: pkg/*.zip
+
+      - name: Create GitHub Release
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: pkg/*.zip
+          body: |
+            **VidPeek 视频快取** — 网页视频解析 + 多线程下载 + 本地播放（Windows x64）
+
+            ## 使用说明
+            - 解压后保持 `vidpeek.exe` 与 `wglcompat.dll` 同目录（缺 DLL 无法启动）
+            - 视频播放功能需要系统 PATH 中安装 [ffmpeg](https://ffmpeg.org/download.html)
+            - 双击运行，无需其他环境；图形后端自动选择（Vulkan / Dx12 / OpenGL）
+
+            ## 构建
+            GitHub Actions 全自动构建（GX 转译 + Rust/wgpu 30 渲染后端 + Go cgo 链接）。
