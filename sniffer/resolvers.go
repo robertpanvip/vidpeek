@@ -118,6 +118,12 @@ func defaultResolvers() []resolver {
 // FetchWithTrace 多策略串联解析，返回带命中追踪的结果。
 // 任何策略命中（len>0）即停止后续策略；浏览器策略仅在纯 HTTP 全部失败后执行。
 func FetchWithTrace(pageURL string, opts Options) (ParseResult, error) {
+	return fetchWithResolvers(pageURL, opts, defaultResolvers())
+}
+
+// fetchWithResolvers 是 FetchWithTrace 的可注入内核：resolvers 由调用方指定，
+// 便于测试用 mock 浏览器策略验证「HTTP 抓取失败仍降级到浏览器兜底」。
+func fetchWithResolvers(pageURL string, opts Options, resolvers []resolver) (ParseResult, error) {
 	pageURL = strings.TrimSpace(pageURL)
 	if pageURL == "" {
 		return ParseResult{}, fmt.Errorf("sniffer: 页面 URL 为空")
@@ -130,16 +136,30 @@ func FetchWithTrace(pageURL string, opts Options) (ParseResult, error) {
 	var body []byte
 	finalURL := pageURL
 	bodyFetched := false
+	bodyFailed := false
+	var fetchErr error // HTML 抓取失败原因：不立即返回，留给链尾浏览器兜底
 
-	for _, r := range defaultResolvers() {
+	for _, r := range resolvers {
 		step := ParseStep{Name: r.name, Detail: r.detail}
 
 		// 需要 HTML 的策略：只抓一次，复用给后续策略。
 		if r.needBody && !bodyFetched {
+			if bodyFailed {
+				// HTML 抓取已失败，跳过所有依赖 HTML 的策略，把机会留给浏览器兜底。
+				continue
+			}
 			b, fu, err := fetchHTML(pageURL, opts)
 			if err != nil {
-				// 直链策略在抓 HTML 前已跑过；这里失败直接返回错误（与 Fetch 行为一致）。
-				return res, err
+				// 关键修复：HTTP 抓取失败（403/超时/TLS/代理）不代表无解——
+				// 浏览器兜底用真实内核 + 系统登录态往往仍能拿到页面。旧实现在这里
+				// 直接 return err，导致链尾的 browser 策略永远跑不到（Windows 上
+				// 系统 WebView2 兜底因此形同虚设），这是「解析失败」的主因。
+				// 记录错误并继续，让 needBody=false 的浏览器策略执行。
+				bodyFailed = true
+				fetchErr = err
+				step.Detail = "HTTP 抓取失败，转浏览器兜底"
+				res.Steps = append(res.Steps, step)
+				continue
 			}
 			body, finalURL, bodyFetched = b, fu, true
 			// 回传页面内容，供调用方复用（剧集/剧名从同一份 HTML 提取）。
@@ -163,6 +183,11 @@ func FetchWithTrace(pageURL string, opts Options) (ParseResult, error) {
 			res.Resolver = r.name
 			return res, nil
 		}
+	}
+	// 兜底也没命中：若 HTML 曾抓取失败，返回原始错误（保留「解析失败」语义与文案）；
+	// 否则返回 nil（未发现视频源，由调用方给出更友好的引导文案）。
+	if fetchErr != nil {
+		return res, fetchErr
 	}
 	return res, nil
 }

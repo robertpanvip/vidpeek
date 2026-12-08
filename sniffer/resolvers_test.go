@@ -195,3 +195,65 @@ func TestFetchWithTrace_ReusesBody(t *testing.T) {
 		t.Errorf("复用提取不应再抓页面，got %d 次", got)
 	}
 }
+
+// TestFetchWithTrace_HTTPFailFallsBackToBrowser 验证：HTTP 抓取失败（模拟反爬 403）
+// 不再直接返回错误，而是继续执行链尾浏览器兜底并命中。
+// 这是 Windows「解析失败」根因的正面回归：旧实现在 fetchHTML 失败处直接 return，
+// browser 策略永远跑不到。
+func TestFetchWithTrace_HTTPFailFallsBackToBrowser(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusForbidden) // 模拟反爬：HTTP 层拿不到页面
+	}))
+	defer srv.Close()
+
+	var browserCalled atomic.Int32
+	chain := []resolver{
+		{name: "structured", needBody: true, run: func(string, []byte, string, Options) ([]Entry, string) { return nil, "" }},
+		{name: "html", needBody: true, run: func(string, []byte, string, Options) ([]Entry, string) { return nil, "" }},
+		{name: "browser", needBody: false, run: func(string, []byte, string, Options) ([]Entry, string) {
+			browserCalled.Add(1)
+			return []Entry{{URL: "https://cdn.test/via-browser.mp4", Format: "mp4", Source: "browser-webview2"}}, "WebView2"
+		}},
+	}
+
+	res, err := fetchWithResolvers(srv.URL+"/watch", Options{Timeout: 2 * time.Second}, chain)
+	if err != nil {
+		t.Fatalf("浏览器兜底命中时不应返回错误，got %v", err)
+	}
+	if browserCalled.Load() != 1 {
+		t.Errorf("HTTP 抓取失败后浏览器兜底应被调用 1 次，got %d", browserCalled.Load())
+	}
+	if res.Resolver != "browser" || len(res.Entries) != 1 {
+		t.Errorf("应由 browser 兜底命中，got resolver=%q entries=%+v", res.Resolver, res.Entries)
+	}
+	// 失败的那一步应有明确追踪文案，便于 UI 展示。
+	found := false
+	for _, s := range res.Steps {
+		if s.Name == "structured" && strings.Contains(s.Detail, "浏览器兜底") {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("HTML 抓取失败的步骤应标注转浏览器兜底，steps=%+v", res.Steps)
+	}
+}
+
+// TestFetchWithTrace_HTTPFailNoBrowserStillErrors 反向验证：HTTP 抓取失败且无浏览器
+// 兜底可用时，仍应返回原始错误（保留「解析失败」语义，不静默吞掉）。
+func TestFetchWithTrace_HTTPFailNoBrowserStillErrors(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNotFound) // 404
+	}))
+	defer srv.Close()
+
+	chain := []resolver{
+		{name: "html", needBody: true, run: func(string, []byte, string, Options) ([]Entry, string) { return nil, "" }},
+	}
+	_, err := fetchWithResolvers(srv.URL+"/missing", Options{Timeout: 2 * time.Second}, chain)
+	if err == nil {
+		t.Fatal("HTTP 抓取失败且无兜底时必须返回错误，不能静默成功")
+	}
+	if !strings.Contains(err.Error(), "404") {
+		t.Errorf("应保留原始 HTTP 错误信息（含 404），got %v", err)
+	}
+}

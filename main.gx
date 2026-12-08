@@ -324,22 +324,23 @@ func MiniStatus(props scene.Props) *scene.Instance {
 // ---- 等待动画（GX 声明式关键帧，Rust/wgpu 后端逐帧采样绝对时钟）----
 // 全部走 style={{...}} 内嵌 animation 对象：编译器 lower 成 scene.AnimationStyle，
 // 后端把 transform(rotate/scale) 与 opacity 逐帧插值写回临时树，不污染常驻样式。
+// 亮弧用内联 SVG（circle + stroke-dasharray）做成 img 节点作为旋转节点自身图元——
+// GPU rotate 只作用于节点自身图元、不继承子节点，且 linear-gradient 亮带旋转只会
+// 得到一条直条（不是圆弧），border-top-color 单边路径不认圆角会画成方框。SVG 是三端一致的真圆弧。
 
-// SpinnerRing 是一个紧凑的旋转进度环：暗色整圆轨道上，一段 accent 亮弧绕圈。
-// 关键：GPU 后端的 rotate 只作用于「节点自身图元」、不继承子节点，所以亮弧必须画在
-// 旋转节点自己的 background 上（linear-gradient 亮带），再用中心盖圆只留边缘弧。
+// SpinnerRing 是紧凑旋转进度环：暗色整圆轨道 + 一段 accent 亮弧，SVG 真圆弧。
 func SpinnerRing(props scene.Props) *scene.Instance {
-    return <div style={{ width: 14, height: 14, borderRadius: 999, border: "#ffffff30", borderWidth: "2", bg: "linear-gradient(90deg, #0a84ff00 0%, #0a84ff 12%, #0a84ff 28%, #0a84ff00 44%)", animation: { duration: 850, iterations: -1, keyframes: [
+    return <div style={{ width: 14, height: 14, animation: { duration: 850, iterations: -1, keyframes: [
         { offset: 0, props: { transform: "rotate(0deg)" } },
         { offset: 1, props: { transform: "rotate(360deg)" } },
-    ] } }} flex-direction="column" align-items="center" justify-content="center">
-        <div bg="#161618" width="9" height="9" border-radius="999"/>
+    ] } }}>
+        <img src="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIxMDAiIGhlaWdodD0iMTAwIiB2aWV3Qm94PSIwIDAgMTAwIDEwMCI+PGNpcmNsZSBjeD0iNTAiIGN5PSI1MCIgcj0iNDIiIGZpbGw9Im5vbmUiIHN0cm9rZT0iI2ZmZmZmZjMwIiBzdHJva2Utd2lkdGg9IjgiLz48Y2lyY2xlIGN4PSI1MCIgY3k9IjUwIiByPSI0MiIgZmlsbD0ibm9uZSIgc3Ryb2tlPSIjMGE4NGZmIiBzdHJva2Utd2lkdGg9IjEwIiBzdHJva2UtbGluZWNhcD0icm91bmQiIHN0cm9rZS1kYXNoYXJyYXk9IjY2IDI2NCIgdHJhbnNmb3JtPSJyb3RhdGUoLTkwIDUwIDUwKSIvPjwvc3ZnPg==" width="14" height="14"/>
     </div>
 }
 
 // LoadingOrb 是影院舞台中央的主等待动画：
 // 两层同心呼吸光晕（相位错开的 scale+opacity）+ 一圈绕行的 accent 亮弧 + 中心静态片名占位。
-// 亮弧画在旋转节点自身背景上（GPU rotate 不继承子节点）；呼吸营造「活着的影院」氛围。
+// 亮弧是 SVG 真圆弧 img 节点（旋转节点自身图元，随 rotate 一起转）；呼吸营造「活着的影院」氛围。
 func LoadingOrb(props scene.Props) *scene.Instance {
     let title = scene.get[string](props, "title")()
     let sub = scene.get[string](props, "sub")()
@@ -356,13 +357,12 @@ func LoadingOrb(props scene.Props) *scene.Instance {
                 { offset: 0.5, props: { transform: "scale(0.92)", opacity: 0.4 } },
                 { offset: 1, props: { transform: "scale(1.05)", opacity: 0.9 } },
             ] } }} flex-direction="column" align-items="center" justify-content="center">
-                // 绕行亮弧：整圈匀速旋转，亮带是旋转节点自身的渐变背景（居中细弧 + 两端渐隐）
-                <div style={{ width: 74, height: 74, borderRadius: 999, border: "#ffffff24", borderWidth: "2", bg: "linear-gradient(90deg, #0a84ff00 0%, #0a84ff 7%, #0a84ff 16%, #0a84ff00 26%)", animation: { duration: 1100, iterations: -1, keyframes: [
+                // 绕行亮弧：SVG 真圆弧 img 节点，整圈匀速旋转（暗轨道 + 一段亮弧，随节点 rotate）
+                <div style={{ width: 74, height: 74, animation: { duration: 1100, iterations: -1, keyframes: [
                     { offset: 0, props: { transform: "rotate(0deg)" } },
                     { offset: 1, props: { transform: "rotate(360deg)" } },
-                ] } }} flex-direction="column" align-items="center" justify-content="center">
-                    // 中心盖圆：遮住渐变中心，只留边缘亮弧绕行
-                    <div bg="#0b0b0d" width="54" height="54" border-radius="999"/>
+                ] } }}>
+                    <img src="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIxMDAiIGhlaWdodD0iMTAwIiB2aWV3Qm94PSIwIDAgMTAwIDEwMCI+PGNpcmNsZSBjeD0iNTAiIGN5PSI1MCIgcj0iNDIiIGZpbGw9Im5vbmUiIHN0cm9rZT0iI2ZmZmZmZjI0IiBzdHJva2Utd2lkdGg9IjMiLz48Y2lyY2xlIGN4PSI1MCIgY3k9IjUwIiByPSI0MiIgZmlsbD0ibm9uZSIgc3Ryb2tlPSIjMGE4NGZmIiBzdHJva2Utd2lkdGg9IjQiIHN0cm9rZS1saW5lY2FwPSJyb3VuZCIgc3Ryb2tlLWRhc2hhcnJheT0iNjYgMjY0IiB0cmFuc2Zvcm09InJvdGF0ZSgtOTAgNTAgNTApIi8+PC9zdmc+" width="74" height="74"/>
                 </div>
             </div>
         </div>
