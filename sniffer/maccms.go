@@ -22,6 +22,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -65,10 +66,19 @@ func ResolveMaccms(pageURL string, pageBody []byte, opts Options) []Entry {
 	if aaa.URL == "" {
 		return nil
 	}
-	// url 字段是 %xx（hex 形式的 URL 编码），解开得到资源 ID。
+	// url 字段是 %xx / %uXXXX 混合编码。解开后有两种情况：
+	//   1) 已是完整 http(s) 媒体直链（苹果CMS「直链」模式，如 omofuna）——直接返回；
+	//   2) 资源 ID——继续走第三方播放器 AES 解密链路。
 	resourceID := unescapePercent(aaa.URL)
 	if resourceID == "" {
 		return nil
+	}
+	if strings.HasPrefix(resourceID, "http://") || strings.HasPrefix(resourceID, "https://") {
+		label := aaa.VodData.Name
+		if label == "" {
+			label = labelOf(resourceID)
+		}
+		return []Entry{{URL: resourceID, Format: formatOf(resourceID), Source: "encrypted", Label: label}}
 	}
 
 	base, err := url.Parse(pageURL)
@@ -176,8 +186,20 @@ func fetchRaw(rawURL string, opts Options) ([]byte, error) {
 	return io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 }
 
-// unescapePercent 处理 %xx 编码（url.PathUnescape 对 %2F 等同样正确）。
+// percentUnicodeRe 匹配 %uXXXX（JS encodeURIComponent 的 Unicode 扩展，
+// 苹果CMS 用它编码中文路径，如 %u7B2C%30%31%u96C6 = "第01集"）。
+var percentUnicodeRe = regexp.MustCompile(`(?i)%u([0-9a-f]{4})`)
+
+// unescapePercent 处理 %xx 与 %uXXXX 混合编码。
+// url.PathUnescape 只认 %xx，对 %uXXXX 会原样保留，导致中文路径解码失败。
 func unescapePercent(s string) string {
+	s = percentUnicodeRe.ReplaceAllStringFunc(s, func(m string) string {
+		v, err := strconv.ParseUint(m[2:], 16, 16)
+		if err != nil {
+			return m
+		}
+		return string(rune(v))
+	})
 	out, err := url.PathUnescape(s)
 	if err != nil {
 		return ""

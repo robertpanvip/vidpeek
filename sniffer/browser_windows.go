@@ -94,6 +94,21 @@ func browserSniff(pageURL string, opts Options) []Entry {
 	defer w.Destroy()
 
 	hideWindow(w)
+	// WebView2/Chromium 在创建 controller、Resize、导航等时机可能反复把宿主
+	// 窗口 Show(SW_SHOW)。只在创建后隐藏一次会漏掉这些回显——用短周期定时
+	// 再压住前几秒，确保后台解析全程不弹窗打扰用户。
+	stopHide := make(chan struct{})
+	go func() {
+		for i := 0; i < 60; i++ {
+			select {
+			case <-stopHide:
+				return
+			case <-time.After(100 * time.Millisecond):
+				hideWindow(w)
+			}
+		}
+	}()
+	defer close(stopHide)
 
 	// RPC 回调：脚本把扫描结果投回 Go。
 	_ = w.Bind("vidpeekReport", func(payload string) {

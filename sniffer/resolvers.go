@@ -115,6 +115,40 @@ func defaultResolvers() []resolver {
 	}
 }
 
+// episodePlayLinkRe 匹配苹果CMS 剧集列表里的播放页链接（如 play/2/1.html）。
+var episodePlayLinkRe = regexp.MustCompile(`(?i)href=["']([^"']*?play/\d+/\d+\.html)["']`)
+
+// firstEpisodePage 把「详情页/剧集列表页」跟进到第一集播放页。
+// 这类页面本身没有 player_aaaa/<video>，视频地址藏在播放页里；不跟进时
+// 所有纯 HTTP 策略都会落空，最终误触发 WebView2 兜底（还会弹出浏览器窗口）。
+// 已是播放页或无剧集链接时安全返回 false，不改变既有行为。
+func firstEpisodePage(body []byte, finalURL string, opts Options) ([]byte, string, bool) {
+	s := string(body)
+	if strings.Contains(s, "player_aaaa") || strings.Contains(s, "<video") {
+		return nil, "", false
+	}
+	if base, err := url.Parse(finalURL); err == nil && strings.Contains(base.Path, "/play/") {
+		return nil, "", false
+	}
+	m := episodePlayLinkRe.FindStringSubmatch(s)
+	if len(m) < 2 {
+		return nil, "", false
+	}
+	base, err := url.Parse(finalURL)
+	if err != nil {
+		return nil, "", false
+	}
+	epURL := absolute(base, m[1])
+	if epURL == "" || epURL == finalURL {
+		return nil, "", false
+	}
+	b, fu, err := fetchHTML(epURL, opts)
+	if err != nil {
+		return nil, "", false
+	}
+	return b, fu, true
+}
+
 // FetchWithTrace 多策略串联解析，返回带命中追踪的结果。
 // 任何策略命中（len>0）即停止后续策略；浏览器策略仅在纯 HTTP 全部失败后执行。
 func FetchWithTrace(pageURL string, opts Options) (ParseResult, error) {
@@ -162,7 +196,15 @@ func fetchWithResolvers(pageURL string, opts Options, resolvers []resolver) (Par
 				continue
 			}
 			body, finalURL, bodyFetched = b, fu, true
+			// 苹果CMS 详情页（剧集列表页）本身没有播放器，视频地址藏在
+			// 第一集的播放页里。若本页无播放器但有 /play/s/n.html 剧集链接，
+			// 自动跟进第一集，后续策略（尤其 maccms）就能拿到 player_aaaa。
+			if pb, pu, ok := firstEpisodePage(body, finalURL, opts); ok {
+				body, finalURL = pb, pu
+			}
 			// 回传页面内容，供调用方复用（剧集/剧名从同一份 HTML 提取）。
+			// 这里保留详情页原文与地址：桥接层按它算剧集链接的相对基准；
+			// 内部的 body/finalURL 已跟进到第一集播放页，仅供解析策略使用。
 			res.Body, res.FinalURL = b, fu
 		}
 		// 浏览器策略用原始 pageURL 还是 finalURL？用 finalURL（跟随跳转后的地址）。
