@@ -1252,23 +1252,40 @@ func Launch(build func() any) {
 			handleInputKey(win, appWin, ev)
 		case "pointer_down":
 			// 拖选起点：pointer_down 的 node_id 为空，按坐标命中输入框。
+			stopDragScroll()
+			inputDrag.active = false
 			if input, localX, ok := inputAtPointByCoords(win, appWin, float64(ev.X), float64(ev.Y)); ok {
 				widgets.SelectAtPoint(input, localX)
 				inputDrag.active = true
-			} else {
-				inputDrag.active = false
+				inputDrag.input = input
+				_, inputDrag.contentL, inputDrag.contentR, inputDrag.textLeft, _ =
+					inputDragEdges(win, appWin, float64(ev.X), float64(ev.Y))
 			}
 		case "pointer_move":
 			if inputDrag.active {
-				if input, localX, ok := inputAtPointByCoords(win, appWin, float64(ev.X), float64(ev.Y)); ok {
-					widgets.ExtendSelectionToPoint(input, localX)
-				} else if nd := n(); nd != nil {
-					// 指针滑出输入框仍扩展选区（clamp 到末尾/起点）。
-					widgets.ExtendSelectionToPoint(nd, float64(ev.X))
+				x := float64(ev.X)
+				// 指针进入内容区左右边缘时持续滚动窗口、扩展选区；离开则停。
+				if inputDrag.contentR > inputDrag.contentL && x <= inputDrag.contentL+dragEdgePx {
+					startDragScroll(-1) // 向前（左）滚
+				} else if inputDrag.contentR > inputDrag.contentL && x >= inputDrag.contentR-dragEdgePx {
+					startDragScroll(1) // 向后（右）滚
+				} else {
+					startDragScroll(0)
+				}
+				// 边缘自动滚动期间由 ticker 负责扩展选区，避免这里用"已平移窗口"的
+				// localX 覆盖掉滚动产生的 head，造成选区抖动/回退。
+				if inputDrag.scrollDir == 0 {
+					localX := x - inputDrag.textLeft
+					if localX < 0 {
+						localX = 0
+					}
+					widgets.ExtendSelectionToPoint(inputDrag.input, localX)
 				}
 			}
 		case "pointer_up":
 			inputDrag.active = false
+			stopDragScroll()
+			widgets.ClearInputWindowOverride() // 拖选结束：窗口恢复跟随光标
 		case "click":
 			if nd := findNode(appWin, ev.NodeID); nd != nil {
 				// 点输入框时按 x 定位光标列（字符级），而非恒落末尾。
@@ -1577,9 +1594,115 @@ func inputPointLoc(win *rb.Window, a *app.App, hit *scene.Node, x, y float64) (*
 }
 
 // inputDrag 跟踪一次拖选：按下落在输入框内时记下锚点，move 扩展选区，松开结束。
+// 指针停在输入框左右边缘时，scrollTicker 持续经 signal.Safe 调 widgets 滚动
+// 窗口并扩展选区，使超长文本也能选中窗口外的内容。
 var inputDrag struct {
-	active bool
-	id     string
+	active    bool
+	id        string
+	input     *scene.Node // 当前拖选的输入框节点
+	contentL  float64     // 内容区左边界（屏幕坐标）
+	contentR  float64     // 内容区右边界（屏幕坐标）
+	textLeft  float64     // 文本内容起点 x（屏幕坐标）
+	stopCh    chan struct{}
+	scrollDir int
+}
+
+const dragEdgePx = 14.0  // 距内容区边缘多少像素内触发自动滚动
+const dragStepRune = 2   // 每次滚动的 rune 步长
+const dragTickMs = 40    // 自动滚动间隔
+
+// stopDragScroll 停止边缘自动滚动 ticker（在 UI 线程调用）。
+func stopDragScroll() {
+	if inputDrag.stopCh != nil {
+		close(inputDrag.stopCh)
+		inputDrag.stopCh = nil
+	}
+	inputDrag.scrollDir = 0
+}
+
+// startDragScroll 按 dir 启动/切换边缘自动滚动（-1 向前/左，+1 向后/右，0 停止）。
+// 需在 UI 线程调用；ticker 内经 signal.Safe 把滚动写回 UI 线程。
+func startDragScroll(dir int) {
+	if inputDrag.scrollDir == dir {
+		return
+	}
+	stopDragScroll()
+	inputDrag.scrollDir = dir
+	if dir == 0 || inputDrag.input == nil {
+		return
+	}
+	ch := make(chan struct{})
+	inputDrag.stopCh = ch
+	input := inputDrag.input
+	d := dir
+	go func() {
+		ticker := time.NewTicker(dragTickMs * time.Millisecond)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ch:
+				return
+			case <-ticker.C:
+				_ = signal.Safe(func() {
+					// 只处理当前仍生效的这一轮滚动，避免旧 ticker 的迟到投递改状态。
+					if inputDrag.scrollDir != d || inputDrag.stopCh != ch {
+						return
+					}
+					if !widgets.ScrollSelectionWindow(inputValueOf(input), d, dragStepRune) {
+						stopDragScroll() // 已滚到文本端点
+					}
+				})
+			}
+		}
+	}()
+}
+
+// inputDragEdges 返回命中输入框的内容区屏幕左右边界、文本起点 x 与节点。
+// 边界判定放宽 slop，便于拖选时指针略微移出输入框仍继续自动滚动。
+func inputDragEdges(win *rb.Window, a *app.App, x, y float64) (input *scene.Node, contentL, contentR, textLeft float64, ok bool) {
+	const slop = 24.0
+	for _, b := range win.DebugAllBoxes() {
+		if kind, _ := b["kind"].(string); kind != "input" {
+			continue
+		}
+		bx, _ := toFloat(b["x"])
+		by, _ := toFloat(b["y"])
+		bw, _ := toFloat(b["w"])
+		bh, _ := toFloat(b["h"])
+		if x < bx-slop || x > bx+bw+slop || y < by-slop || y > by+bh+slop {
+			continue
+		}
+		if a != nil && a.Instance() != nil {
+			input = widgets.FocusedInputIn(a.Instance().Root())
+		}
+		if input == nil {
+			props, _ := b["props"].(map[string]any)
+			iid, _ := props["gx-input-id"].(string)
+			if a != nil && a.Instance() != nil && iid != "" {
+				input = findNodeIn(a.Instance().Root(), iid)
+			}
+		}
+		if input == nil {
+			continue
+		}
+		padL, padR, bdL, bdR := 0.0, 0.0, 0.0, 0.0
+		if pad, ok2 := b["padding"].([]any); ok2 && len(pad) == 4 {
+			padL, _ = toFloat(pad[3])
+			padR, _ = toFloat(pad[1])
+		}
+		if bd, ok2 := b["border"].([]any); ok2 && len(bd) == 4 {
+			bdL, _ = toFloat(bd[3])
+			bdR, _ = toFloat(bd[1])
+		}
+		contentL = bx + padL + bdL
+		contentR = bx + bw - padR - bdR
+		textLeft = contentL
+		if widgets.InputHasIcon(input) {
+			textLeft += 15
+		}
+		return input, contentL, contentR, textLeft, true
+	}
+	return nil, 0, 0, 0, false
 }
 
 // inputAtPointByCoords 纯坐标命中输入框：pointer_down/move 的 node_id 为空，
