@@ -124,12 +124,15 @@ func pick(e sniffer.Entry) {
     epTitle = ""
     playing = false
     videoSrc = ""
-    dlState = "idle"
     dlPercent = 0
     dlErr = ""
     CloseStreamProxy()
-    // 选中即自动快取到后台，播放走本地多段缓冲代理；快取完成后本地文件接管。
-    doCache()
+    CancelFetch()
+    // 选中即即时起播（边下边播），不再等整集全量下载完成——全量下载期间
+    // dlState=running 会让 Stage 显示「正在准备播放…」遮罩盖住画面，看起来像播不了。
+    StartEpisodePlayback(e.URL, e.format, threads)
+    dlState = "done"
+    dlBytes = "边下边播"
 }
 
 // selectEp 选中某一集（剧集导航）。
@@ -546,8 +549,10 @@ func App(props scene.Props) *scene.Instance {
                 </div>
             </div>
 
-            // 右：片源栏
-            <div bg={C_PANEL} border-radius={R_PANEL} corner-style={SQUI} padding="16" flex-direction="column" gap="12" width="360" height="100%" overflow="auto">
+            // 右：片源栏。高度必须是固定像素（不能 100%）——本布局引擎的 100%
+            // 会被内容撑开，box 高 == 内容高导致 overflow:auto 的 max_scroll=0 滚不动。
+            // winH 是窗口逻辑高度，减去 header(58)+padding(32) 得可视高度。
+            <div bg={C_PANEL} border-radius={R_PANEL} corner-style={SQUI} padding="16" flex-direction="column" gap="12" width="360" height={fmt.sprint(winH - 90)} overflow="auto">
                 <div flex-direction="column" gap="3">
                     <span color={C_TEXT} font-size="17" weight="bold">片源</span>
                     <span color={C_TEXT2} font-size="11">粘贴网页地址，解析出可播放的视频</span>
