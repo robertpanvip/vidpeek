@@ -1198,6 +1198,15 @@ func Launch(build func() any) {
 		return
 	}
 
+	// GUI 分支：脱离可能继承的控制台（从终端/预览面板启动时会有），消除 CMD 黑框。
+	detachConsole()
+
+	// 注入输入框字符 advance 实测值：Input 无显式 font-family，走后端默认 SansSerif
+	// （Windows → Segoe UI 13px）。不注入则用 7.15/13 估值，点击定位随列号累计偏移。
+	if narrow, wide := rb.MeasureEditorAdvances("", 13); narrow > 0 && wide > 0 {
+		widgets.SetInputMetrics(narrow, wide)
+	}
+
 	bootMark("go_to_launch", bootT0)
 	handle := app.Use(rb.NewBackend())
 	bootMark("app_use_backend", bootT0)
@@ -1212,68 +1221,60 @@ func Launch(build func() any) {
 
 	win := handle.WindowOf(appWin).(*rb.Window)
 	win.BindApp(appWin)
+	// 超长文本改用纯 Go rune 窗口截断：循环注入窗口容量（框宽/字宽），
+	// 绕开 Rust scroll-left 绘制期平移把文本裁掉的缺陷。
+	startInputWindowLoop(appWin, win)
 	win.SetDispatcher(func(ev rb.InputEvent) {
+		n := func() *scene.Node { return focusedInput(appWin) }
 		switch ev.Kind {
 		case "ime_commit":
-			// Ctrl/Alt 组合键（Ctrl+A/C/V/X）在无 IME 路径下也会回放字符
-			// （后端 to_text()），那些不是真实输入——剪贴板语义在 key 分支处理。
+			// Ctrl/Alt 组合键在无 IME 路径下也会回放字符，非真实输入——剪贴板语义在 key 分支处理。
 			if strings.Contains(ev.Mods, "ctrl") || strings.Contains(ev.Mods, "alt") {
 				widgets.ClearPreedit()
 				break
 			}
 			widgets.ClearPreedit()
 			for _, ch := range ev.Text {
-				widgets.InputCharAt(focusedInput(appWin), ch)
+				widgets.InputCharAt(n(), ch)
 			}
 		case "ime_preedit":
-			widgets.InputPreedit(focusedInput(appWin), ev.Text)
+			widgets.InputPreedit(n(), ev.Text)
 		case "focus":
 			widgets.Focus(findNode(appWin, ev.NodeID))
 		case "backspace":
-			widgets.InputBackspaceAt(focusedInput(appWin))
+			widgets.InputBackspaceAt(n())
 		case "key":
-			// 输入框剪贴板快捷键：Ctrl+V 粘贴 / Ctrl+C 复制 / Ctrl+X 剪切。
-			// 单行 Input 无光标定位与选区模型（InputChar 只能末尾追加），故
-			// V=整段追加到末尾、C/X=取整个 value；X 额外清空（等同全选+剪切）。
-			// 后端 key 事件带 mods（"ctrl+shift+..." 子串），长按 repeat 忽略。
-			if strings.Contains(ev.Mods, "ctrl") && ev.Event != "repeat" {
-				n := focusedInput(appWin)
-				switch strings.ToLower(ev.Text) {
-				case "v":
-					if clip := rb.ClipboardGet(); clip != "" && n != nil {
-						// 审计修复：粘贴插入到光标列（而非尾部追加）。
-						widgets.InputPasteAt(n, clip)
-					}
-				case "c":
-					if n != nil {
-						rb.ClipboardSet(inputValueOf(n))
-					}
-				case "x":
-					if n != nil {
-						rb.ClipboardSet(inputValueOf(n))
-						setInputText(n, "")
-						widgets.UnpinCaret()
-					}
+			handleInputKey(win, appWin, ev)
+		case "pointer_down":
+			// 拖选起点：pointer_down 的 node_id 为空，按坐标命中输入框。
+			if input, localX, ok := inputAtPointByCoords(win, appWin, float64(ev.X), float64(ev.Y)); ok {
+				widgets.SelectAtPoint(input, localX)
+				inputDrag.active = true
+			} else {
+				inputDrag.active = false
+			}
+		case "pointer_move":
+			if inputDrag.active {
+				if input, localX, ok := inputAtPointByCoords(win, appWin, float64(ev.X), float64(ev.Y)); ok {
+					widgets.ExtendSelectionToPoint(input, localX)
+				} else if nd := n(); nd != nil {
+					// 指针滑出输入框仍扩展选区（clamp 到末尾/起点）。
+					widgets.ExtendSelectionToPoint(nd, float64(ev.X))
 				}
 			}
-			// F11 切换全屏（ESC 被后端硬编码为退出应用，不能用于退出全屏）。
-			// 只响应按下沿，避免长按 repeat 反复切换。
-			if ev.Text == "F11" && ev.Event != "repeat" {
-				on := ToggleFullscreen()
-				_ = signal.Safe(func() { fullscreen(on) })
-			}
+		case "pointer_up":
+			inputDrag.active = false
 		case "click":
-			if n := findNode(appWin, ev.NodeID); n != nil {
-				// 审计修复：点输入框时按 x 定位光标列（字符级），而非恒落末尾。
-				// focusInputAtPoint 负责找 input 祖先、扣 padding/border/icon 得局部 x。
-				if !focusInputAtPoint(win, appWin, n, float64(ev.X), float64(ev.Y)) {
-					widgets.Focus(n) // 非输入框：保持原有聚焦/失焦语义
+			if nd := findNode(appWin, ev.NodeID); nd != nil {
+				// 点输入框时按 x 定位光标列（字符级），而非恒落末尾。
+				if !focusInputAtPoint(win, appWin, nd, float64(ev.X), float64(ev.Y)) {
+					widgets.Focus(nd) // 非输入框：保持原有聚焦/失焦语义
 				}
-				n.DispatchBubble("onClick", scene.EventContext{
+				nd.DispatchBubble("onClick", scene.EventContext{
 					Raw: "rust-pointer",
 					Synthetic: &scene.SyntheticEvent{
 						Type: scene.EvClick, NativeName: "onClick",
-						Target: n, CurrentTarget: n,
+						Target: nd, CurrentTarget: nd,
 						X: float64(ev.X), Y: float64(ev.Y),
 					},
 				})
@@ -1437,6 +1438,77 @@ func findNodeIn(n *scene.Node, id string) *scene.Node {
 	return nil
 }
 
+// handleInputKey 处理输入框的键盘编辑：剪贴板快捷键、全选、方向键/Home/End/Delete。
+// 后端 key 事件 Text 为键名（"ArrowLeft"/"Home"/"a"…），Mods 为 "ctrl+shift+…" 子串，
+// 长按 repeat 忽略（方向键重复移动仍有意义，故方向键不忽略 repeat）。
+func handleInputKey(win *rb.Window, a *app.App, ev rb.InputEvent) {
+	ctrl := strings.Contains(ev.Mods, "ctrl")
+	shift := strings.Contains(ev.Mods, "shift")
+	key := ev.Text
+
+	// 全屏切换（ESC 被后端硬编码为退出应用，F11 用于全屏）。只响应按下沿。
+	if key == "F11" && ev.Event != "repeat" {
+		on := ToggleFullscreen()
+		_ = signal.Safe(func() { fullscreen(on) })
+		return
+	}
+
+	n := focusedInput(a)
+	if n == nil {
+		return
+	}
+
+	if ctrl && ev.Event != "repeat" {
+		switch strings.ToLower(key) {
+		case "a":
+			widgets.SelectAllInput(inputValueOf(n)) // Ctrl+A 全选
+			return
+		case "c":
+			// 有选区复制选区，否则复制整段（保持旧行为）。
+			sel := widgets.SelectedText(inputValueOf(n))
+			if sel == "" {
+				sel = inputValueOf(n)
+			}
+			rb.ClipboardSet(sel)
+			return
+		case "x":
+			sel := widgets.SelectedText(inputValueOf(n))
+			if sel == "" {
+				sel = inputValueOf(n)
+			}
+			rb.ClipboardSet(sel)
+			if widgets.HasSelection() {
+				widgets.DeleteSelection(n)
+			} else {
+				setInputText(n, "")
+				widgets.UnpinCaret()
+			}
+			return
+		case "v":
+			if clip := rb.ClipboardGet(); clip != "" {
+				widgets.InputPasteAt(n, clip) // 有选区则替换选区
+			}
+			return
+		}
+	}
+
+	// 方向键 / Home / End：移动光标；Shift 组合扩展选区。
+	switch key {
+	case "ArrowLeft", "Left":
+		widgets.MoveCaret(n, -1, shift)
+	case "ArrowRight", "Right":
+		widgets.MoveCaret(n, 1, shift)
+	case "Home":
+		widgets.MoveCaretTo(n, 0, shift)
+	case "End":
+		widgets.MoveCaretTo(n, len([]rune(inputValueOf(n))), shift)
+	case "Delete":
+		widgets.InputDeleteAt(n)
+	default:
+		return
+	}
+}
+
 func focusedInput(a *app.App) *scene.Node {
 	if a == nil || a.Instance() == nil {
 		return nil
@@ -1451,17 +1523,27 @@ func focusedInput(a *app.App) *scene.Node {
 // （扣 padding-left / border-left / 可选前置图标宽度），再交给 widgets.FocusAt。
 // 返回是否命中输入框（非输入框由调用方走默认 Focus 语义）。
 func focusInputAtPoint(win *rb.Window, a *app.App, hit *scene.Node, x, y float64) bool {
-	if hit == nil || a == nil || a.Instance() == nil {
+	input, localX, ok := inputPointLoc(win, a, hit, x, y)
+	if !ok {
 		return false
+	}
+	return widgets.FocusAt(input, localX)
+}
+
+// inputPointLoc 把屏幕点击点换算成 (输入框节点, 文本起点局部 x)。
+// 供点击定位与拖选共用：扣 padding/border/icon，保证两处口径一致。
+func inputPointLoc(win *rb.Window, a *app.App, hit *scene.Node, x, y float64) (*scene.Node, float64, bool) {
+	if hit == nil || a == nil || a.Instance() == nil {
+		return nil, 0, false
 	}
 	root := a.Instance().Root()
 	input := inputAncestorOf(root, hit)
 	if input == nil {
-		return false
+		return nil, 0, false
 	}
 	localX := x
 	// 从后端最近一帧盒模型拿输入框左边缘与 padding，换算文本起点。
-	// DebugAllBoxes 一次点击调用一次，开销可忽略。
+	// DebugAllBoxes 每次指针事件调用一次，开销可忽略。
 	for _, b := range win.DebugAllBoxes() {
 		if kind, _ := b["kind"].(string); kind != "input" {
 			continue
@@ -1486,7 +1568,59 @@ func focusInputAtPoint(win *rb.Window, a *app.App, hit *scene.Node, x, y float64
 	if localX < 0 {
 		localX = 0
 	}
-	return widgets.FocusAt(input, localX)
+	return input, localX, true
+}
+
+// inputDrag 跟踪一次拖选：按下落在输入框内时记下锚点，move 扩展选区，松开结束。
+var inputDrag struct {
+	active bool
+	id     string
+}
+
+// inputAtPointByCoords 纯坐标命中输入框：pointer_down/move 的 node_id 为空，
+// 只能从 DebugAllBoxes 的盒模型反查。返回 (输入框节点, 局部 x, 是否命中)。
+func inputAtPointByCoords(win *rb.Window, a *app.App, x, y float64) (*scene.Node, float64, bool) {
+	for _, b := range win.DebugAllBoxes() {
+		if kind, _ := b["kind"].(string); kind != "input" {
+			continue
+		}
+		bx, _ := toFloat(b["x"])
+		by, _ := toFloat(b["y"])
+		bw, _ := toFloat(b["w"])
+		bh, _ := toFloat(b["h"])
+		if x < bx || x > bx+bw || y < by || y > by+bh {
+			continue
+		}
+		// 优先用当前焦点输入框（拖选必然发生在已聚焦的输入框上）；
+		// 其次才按 props.gx-input-id 反查，避免 box.props 结构差异导致命中失败。
+		var input *scene.Node
+		if a != nil && a.Instance() != nil {
+			input = widgets.FocusedInputIn(a.Instance().Root())
+		}
+		if input == nil {
+			props, _ := b["props"].(map[string]any)
+			iid, _ := props["gx-input-id"].(string)
+			if a != nil && a.Instance() != nil && iid != "" {
+				input = findNodeIn(a.Instance().Root(), iid)
+			}
+		}
+		if input == nil {
+			continue
+		}
+		padLeft, borderLeft := 0.0, 0.0
+		if pad, ok := b["padding"].([]any); ok && len(pad) == 4 {
+			padLeft, _ = toFloat(pad[3])
+		}
+		if bd, ok := b["border"].([]any); ok && len(bd) == 4 {
+			borderLeft, _ = toFloat(bd[3])
+		}
+		localX := inputLocalX(x, bx, padLeft, borderLeft, widgets.InputHasIcon(input))
+		if localX < 0 {
+			localX = 0
+		}
+		return input, localX, true
+	}
+	return nil, 0, false
 }
 
 // inputAncestorOf 从 root 里找 hit 所在的 input 祖先（hit 自身或包含 hit 的 input 节点）。
@@ -1580,6 +1714,68 @@ func setInputText(n *scene.Node, v string) {
 			Data: map[string]any{"text": v},
 		},
 	})
+}
+
+// inputBoxWidth 从最近一帧盒模型取输入框宽度（布局稳定，宽度基本恒定）。
+func inputBoxWidth(win *rb.Window) float64 {
+	for _, b := range win.DebugAllBoxes() {
+		if kind, _ := b["kind"].(string); kind == "input" {
+			w, _ := toFloat(b["w"])
+			if w > 0 {
+				return w
+			}
+		}
+	}
+	return 0
+}
+
+// inputDebugOn / inputDebugLog：GX_INPUT_DEBUG 开启时把输入诊断写文件
+// （GUI 子系统无 stderr）。
+func inputDebugOn() bool { return os.Getenv("GX_INPUT_DEBUG") != "" }
+
+func inputDebugLog(s string) {
+	if f, err := os.OpenFile("input-debug.log", os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644); err == nil {
+		fmt.Fprintln(f, s)
+		f.Close()
+	}
+}
+
+// startInputWindowLoop 常驻把输入框「可容纳字符数」注入 widgets。
+// 超长文本用纯 Go rune 窗口截断（显示光标附近的子串），代替 Rust 后端
+// scroll-left 绘制期平移——后者会把整段文本判到裁剪区外导致输入框空白。
+// 窗口容量按最近一帧真实布局盒宽 / 窄字符 advance 估算；比例字体下逐字
+// advance 有偏差，故留 1 字符安全余量，宁可少显示也不让光标跑出框外。
+func startInputWindowLoop(a *app.App, win *rb.Window) {
+	go func() {
+		ticker := time.NewTicker(200 * time.Millisecond)
+		defer ticker.Stop()
+		lastCap := 0
+		for range ticker.C {
+			if a == nil || a.Instance() == nil || win == nil {
+				continue
+			}
+			boxW := inputBoxWidth(win)
+			if boxW <= 0 {
+				continue
+			}
+			contentW := boxW - 13 // padding 6*2 + border ~1
+			if contentW < 8 {
+				contentW = 8
+			}
+			// 窄字符 advance ≈ 7.15px（FontBody 13 实测），留 1 字符余量。
+			capN := int(contentW/7.15) - 1
+			if capN < 1 {
+				capN = 1
+			}
+			if capN != lastCap {
+				widgets.SetInputWindowCap(capN)
+				lastCap = capN
+				if inputDebugOn() {
+					inputDebugLog(fmt.Sprintf("window cap=%d boxW=%.1f", capN, boxW))
+				}
+			}
+		}
+	}()
 }
 
 // runOffscreen 复用 GX 生成的同一份 build，走 GPU 离屏探针产出 PNG + 节点树。
