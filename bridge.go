@@ -1743,8 +1743,10 @@ func inputDebugLog(s string) {
 // startInputWindowLoop 常驻把输入框「可容纳字符数」注入 widgets。
 // 超长文本用纯 Go rune 窗口截断（显示光标附近的子串），代替 Rust 后端
 // scroll-left 绘制期平移——后者会把整段文本判到裁剪区外导致输入框空白。
-// 窗口容量按最近一帧真实布局盒宽 / 窄字符 advance 估算；比例字体下逐字
-// advance 有偏差，故留 1 字符安全余量，宁可少显示也不让光标跑出框外。
+// 窗口容量按最近一帧真实布局盒宽 / 实测窄字符 advance 估算（与光标定位同源）。
+// 启动时已用 rb.MeasureEditorAdvances 把 Segoe UI 13px 的真实窄字宽（≈6.17px）
+// 注入 widgets；这里必须读同一个值——旧实现硬编码 7.15px 且再减 1 字符，
+// 高估字宽约 16%，窗口偏窄导致长 URL 右侧留白一大截、明明能放下更多字却不显示。
 func startInputWindowLoop(a *app.App, win *rb.Window) {
 	go func() {
 		ticker := time.NewTicker(200 * time.Millisecond)
@@ -1762,8 +1764,13 @@ func startInputWindowLoop(a *app.App, win *rb.Window) {
 			if contentW < 8 {
 				contentW = 8
 			}
-			// 窄字符 advance ≈ 7.15px（FontBody 13 实测），留 1 字符余量。
-			capN := int(contentW/7.15) - 1
+			// 用实测窄字宽算容量：URL/ASCII 以窄字符为主，容量贴近真实上限，
+			// 不留固定 1 字符余量（那会让右侧凭空空出约一个字宽）。
+			narrowW := widgets.InputNarrowWidth()
+			if narrowW <= 0 {
+				narrowW = 7.15 // 兜底：装配层未注入时退回估值
+			}
+			capN := int(contentW / narrowW)
 			if capN < 1 {
 				capN = 1
 			}
@@ -1771,7 +1778,7 @@ func startInputWindowLoop(a *app.App, win *rb.Window) {
 				widgets.SetInputWindowCap(capN)
 				lastCap = capN
 				if inputDebugOn() {
-					inputDebugLog(fmt.Sprintf("window cap=%d boxW=%.1f", capN, boxW))
+					inputDebugLog(fmt.Sprintf("window cap=%d boxW=%.1f narrowW=%.2f", capN, boxW, narrowW))
 				}
 			}
 		}
