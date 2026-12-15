@@ -330,11 +330,13 @@ func MiniStatus(props scene.Props) *scene.Instance {
 
 // SpinnerRing 是紧凑旋转进度环：暗色整圆轨道 + 一段 accent 亮弧，SVG 真圆弧。
 func SpinnerRing(props scene.Props) *scene.Instance {
-    return <div style={{ width: 14, height: 14, animation: { duration: 850, iterations: -1, keyframes: [
-        { offset: 0, props: { transform: "rotate(0deg)" } },
-        { offset: 1, props: { transform: "rotate(360deg)" } },
-    ] } }}>
-        <img src="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIxMDAiIGhlaWdodD0iMTAwIiB2aWV3Qm94PSIwIDAgMTAwIDEwMCI+PGNpcmNsZSBjeD0iNTAiIGN5PSI1MCIgcj0iNDIiIGZpbGw9Im5vbmUiIHN0cm9rZT0iI2ZmZmZmZjMwIiBzdHJva2Utd2lkdGg9IjgiLz48Y2lyY2xlIGN4PSI1MCIgY3k9IjUwIiByPSI0MiIgZmlsbD0ibm9uZSIgc3Ryb2tlPSIjMGE4NGZmIiBzdHJva2Utd2lkdGg9IjEwIiBzdHJva2UtbGluZWNhcD0icm91bmQiIHN0cm9rZS1kYXNoYXJyYXk9IjY2IDI2NCIgdHJhbnNmb3JtPSJyb3RhdGUoLTkwIDUwIDUwKSIvPjwvc3ZnPg==" width="14" height="14"/>
+    // rotate 动画必须挂在真正绘制图元的 img 上：Rust 后端 transform 只作用于
+    // 节点自身图元、不继承子树（CSS 语义 bug），挂在空 div 上亮弧不会转。
+    return <div style={{ width: 14, height: 14 }}>
+        <img src="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIxMDAiIGhlaWdodD0iMTAwIiB2aWV3Qm94PSIwIDAgMTAwIDEwMCI+PGNpcmNsZSBjeD0iNTAiIGN5PSI1MCIgcj0iNDIiIGZpbGw9Im5vbmUiIHN0cm9rZT0iI2ZmZmZmZjMwIiBzdHJva2Utd2lkdGg9IjgiLz48Y2lyY2xlIGN4PSI1MCIgY3k9IjUwIiByPSI0MiIgZmlsbD0ibm9uZSIgc3Ryb2tlPSIjMGE4NGZmIiBzdHJva2Utd2lkdGg9IjEwIiBzdHJva2UtbGluZWNhcD0icm91bmQiIHN0cm9rZS1kYXNoYXJyYXk9IjY2IDI2NCIgdHJhbnNmb3JtPSJyb3RhdGUoLTkwIDUwIDUwKSIvPjwvc3ZnPg==" width="14" height="14" style={{ animation: { duration: 850, iterations: -1, keyframes: [
+            { offset: 0, props: { transform: "rotate(0deg)" } },
+            { offset: 1, props: { transform: "rotate(360deg)" } },
+        ] } }}/>
     </div>
 }
 
@@ -357,12 +359,13 @@ func LoadingOrb(props scene.Props) *scene.Instance {
                 { offset: 0.5, props: { transform: "scale(0.92)", opacity: 0.4 } },
                 { offset: 1, props: { transform: "scale(1.05)", opacity: 0.9 } },
             ] } }} flex-direction="column" align-items="center" justify-content="center">
-                // 绕行亮弧：SVG 真圆弧 img 节点，整圈匀速旋转（暗轨道 + 一段亮弧，随节点 rotate）
-                <div style={{ width: 74, height: 74, animation: { duration: 1100, iterations: -1, keyframes: [
-                    { offset: 0, props: { transform: "rotate(0deg)" } },
-                    { offset: 1, props: { transform: "rotate(360deg)" } },
-                ] } }}>
-                    <img src="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIxMDAiIGhlaWdodD0iMTAwIiB2aWV3Qm94PSIwIDAgMTAwIDEwMCI+PGNpcmNsZSBjeD0iNTAiIGN5PSI1MCIgcj0iNDIiIGZpbGw9Im5vbmUiIHN0cm9rZT0iI2ZmZmZmZjI0IiBzdHJva2Utd2lkdGg9IjMiLz48Y2lyY2xlIGN4PSI1MCIgY3k9IjUwIiByPSI0MiIgZmlsbD0ibm9uZSIgc3Ryb2tlPSIjMGE4NGZmIiBzdHJva2Utd2lkdGg9IjQiIHN0cm9rZS1saW5lY2FwPSJyb3VuZCIgc3Ryb2tlLWRhc2hhcnJheT0iNjYgMjY0IiB0cmFuc2Zvcm09InJvdGF0ZSgtOTAgNTAgNTApIi8+PC9zdmc+" width="74" height="74"/>
+                // 绕行亮弧：rotate 关键帧必须写在 img 自身（真正绘制图元的节点）。
+                // Rust 后端 transform 不继承子节点，写在空 div 上亮弧不会转。
+                <div style={{ width: 74, height: 74 }}>
+                    <img src="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIxMDAiIGhlaWdodD0iMTAwIiB2aWV3Qm94PSIwIDAgMTAwIDEwMCI+PGNpcmNsZSBjeD0iNTAiIGN5PSI1MCIgcj0iNDIiIGZpbGw9Im5vbmUiIHN0cm9rZT0iI2ZmZmZmZjI0IiBzdHJva2Utd2lkdGg9IjMiLz48Y2lyY2xlIGN4PSI1MCIgY3k9IjUwIiByPSI0MiIgZmlsbD0ibm9uZSIgc3Ryb2tlPSIjMGE4NGZmIiBzdHJva2Utd2lkdGg9IjQiIHN0cm9rZS1saW5lY2FwPSJyb3VuZCIgc3Ryb2tlLWRhc2hhcnJheT0iNjYgMjY0IiB0cmFuc2Zvcm09InJvdGF0ZSgtOTAgNTAgNTApIi8+PC9zdmc+" width="74" height="74" style={{ animation: { duration: 1100, iterations: -1, keyframes: [
+                        { offset: 0, props: { transform: "rotate(0deg)" } },
+                        { offset: 1, props: { transform: "rotate(360deg)" } },
+                    ] } }}/>
                 </div>
             </div>
         </div>
