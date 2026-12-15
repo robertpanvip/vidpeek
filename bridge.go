@@ -1206,6 +1206,11 @@ func Launch(build func() any) {
 	if narrow, wide := rb.MeasureEditorAdvances("", 13); narrow > 0 && wide > 0 {
 		widgets.SetInputMetrics(narrow, wide)
 	}
+	// 注入与渲染同源的逐 rune advance：光标 prefix 宽与超长文本窗口预算共用，
+	// 避免固定字宽估算在「留白/溢出」间反复（比例字体字符宽度差异极大）。
+	if widths := measureInputRuneWidths(); len(widths) > 0 {
+		widgets.SetInputRuneWidths(widths)
+	}
 
 	bootMark("go_to_launch", bootT0)
 	handle := app.Use(rb.NewBackend())
@@ -1740,18 +1745,19 @@ func inputDebugLog(s string) {
 	}
 }
 
-// startInputWindowLoop 常驻把输入框「可容纳字符数」注入 widgets。
+// startInputWindowLoop 常驻把输入框「内容区像素预算」注入 widgets。
 // 超长文本用纯 Go rune 窗口截断（显示光标附近的子串），代替 Rust 后端
 // scroll-left 绘制期平移——后者会把整段文本判到裁剪区外导致输入框空白。
-// 窗口容量按最近一帧真实布局盒宽 / 实测窄字符 advance 估算（与光标定位同源）。
-// 启动时已用 rb.MeasureEditorAdvances 把 Segoe UI 13px 的真实窄字宽（≈6.17px）
-// 注入 widgets；这里必须读同一个值——旧实现硬编码 7.15px 且再减 1 字符，
-// 高估字宽约 16%，窗口偏窄导致长 URL 右侧留白一大截、明明能放下更多字却不显示。
+//
+// 关键：窗口只按「字符数 × 固定字宽」估算是根治不了留白/溢出的——比例字体下
+// 字符宽度差异极大（'1'=7px、'i'=3px、'W'=12px），估大留白、估小溢出，用户
+// 反复反馈。改为注入真实内容区像素宽，widgets 用 GDI 实测的逐 rune advance
+// 累加来截断，显示宽度恒 <= 预算：既不提前截断留白，也不挤出边框。
 func startInputWindowLoop(a *app.App, win *rb.Window) {
 	go func() {
 		ticker := time.NewTicker(200 * time.Millisecond)
 		defer ticker.Stop()
-		lastCap := 0
+		lastBudget := 0.0
 		for range ticker.C {
 			if a == nil || a.Instance() == nil || win == nil {
 				continue
@@ -1760,25 +1766,17 @@ func startInputWindowLoop(a *app.App, win *rb.Window) {
 			if boxW <= 0 {
 				continue
 			}
-			contentW := boxW - 13 // padding 6*2 + border ~1
-			if contentW < 8 {
-				contentW = 8
+			// 内容区 = 盒宽 - padding(6*2) - border(1*2)，再留 2px 给光标，
+			// 避免末尾字符被光标/圆角裁到边框外。
+			budget := boxW - 14 - 2
+			if budget < 8 {
+				budget = 8
 			}
-			// 用实测窄字宽算容量：URL/ASCII 以窄字符为主，容量贴近真实上限，
-			// 不留固定 1 字符余量（那会让右侧凭空空出约一个字宽）。
-			narrowW := widgets.InputNarrowWidth()
-			if narrowW <= 0 {
-				narrowW = 7.15 // 兜底：装配层未注入时退回估值
-			}
-			capN := int(contentW / narrowW)
-			if capN < 1 {
-				capN = 1
-			}
-			if capN != lastCap {
-				widgets.SetInputWindowCap(capN)
-				lastCap = capN
+			if budget != lastBudget {
+				widgets.SetInputBudgetPx(budget)
+				lastBudget = budget
 				if inputDebugOn() {
-					inputDebugLog(fmt.Sprintf("window cap=%d boxW=%.1f narrowW=%.2f", capN, boxW, narrowW))
+					inputDebugLog(fmt.Sprintf("window budget=%.1f boxW=%.1f", budget, boxW))
 				}
 			}
 		}
