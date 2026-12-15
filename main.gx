@@ -547,7 +547,7 @@ func App(props scene.Props) *scene.Instance {
             </div>
 
             // 右：片源栏
-            <div bg={C_PANEL} border-radius={R_PANEL} corner-style={SQUI} padding="16" flex-direction="column" gap="12" width="360" height="100%">
+            <div bg={C_PANEL} border-radius={R_PANEL} corner-style={SQUI} padding="16" flex-direction="column" gap="12" width="360" height="100%" overflow="auto">
                 <div flex-direction="column" gap="3">
                     <span color={C_TEXT} font-size="17" weight="bold">片源</span>
                     <span color={C_TEXT2} font-size="11">粘贴网页地址，解析出可播放的视频</span>
@@ -586,7 +586,7 @@ func App(props scene.Props) *scene.Instance {
                     <span color={C_TEXT3} font-size="11">{fmt.sprint(len(candidates))}</span>
                 </div>
 
-                <div flex-direction="column" gap="8" width="100%" height="100%" overflow="auto">
+                <div flex-direction="column" gap="8" width="100%">
                     if len(candidates) == 0 {
                         <div bg={C_SURFACE} border-radius={R_CARD} corner-style={SQUI} padding="16" flex-direction="column" gap="7" width="100%">
                             {Ico("link", "22", C_TEXT3)}

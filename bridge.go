@@ -233,6 +233,33 @@ func ParseEpisodesAsync(raw string) {
 	}()
 }
 
+// StartEpisodePlayback 为切集/选源后的直链立即起播。
+//
+// 关键：不走 doCache 的全量下载——那样要等整集落盘才 videoSrc，点击后长时间
+// 停在「正在准备播放…」，看起来「不能播放且卡住」。改为建立本地多段缓冲代理
+// 边下边播：probe/首块预取在后台线程完成（上限 8s），不阻塞 UI；拿到代理地址后
+// 回投 videoSrc + playing + VideoPlay，用户点集后尽快出画面。
+// 清单源（m3u8/mpd）不是单文件 Range 源，直接交给 video 的 HLS/DASH 解码。
+func StartEpisodePlayback(raw, format string, th int) {
+	if raw == "" {
+		return
+	}
+	go func() {
+		src := raw
+		f := strings.ToLower(format)
+		if f != "m3u8" && f != "mpd" {
+			if proxied := StartStreamProxy(raw, th); proxied != "" {
+				src = proxied
+			}
+		}
+		_ = signal.Safe(func() {
+			videoSrc(src)
+			playing(true)
+			VideoPlay()
+		})
+	}()
+}
+
 // SelectEpisodeAsync 选中一集。直链直接用；剧集页则抓该页提取视频源（优先 m3u8）
 // 再回投。epTitle 展示在舞台，idx 用于上一集/下一集定位。
 func SelectEpisodeAsync(ep sniffer.Episode, idx int) {
@@ -241,6 +268,7 @@ func SelectEpisodeAsync(ep sniffer.Episode, idx int) {
 		return
 	}
 	CloseStreamProxy() // 切集：释放上一集的多段缓冲
+	CancelFetch()      // 切集：取消上一集的全量下载，避免旧任务占带宽/CPU 拖住新集起播
 	_ = signal.Safe(func() {
 		currentEp(idx)
 		epTitle(ep.Title)
@@ -251,38 +279,46 @@ func SelectEpisodeAsync(ep sniffer.Episode, idx int) {
 		playing(false)
 	})
 	if ep.IsDirect {
+		raw, format := ep.URL, ep.Format
 		_ = signal.Safe(func() {
-			selectedURL(ep.URL)
+			selectedURL(raw)
 			selectedLabel(ep.Title)
-			selectedFmt(strings.ToUpper(ep.Format))
-			cacheKind(ep.Format)
+			selectedFmt(strings.ToUpper(format))
+			cacheKind(format)
 			parseMsg(fmt.Sprintf("第 %d 集 · 直链", idx+1))
+			dlState("done")
+			dlBytes("边下边播")
 		})
-		_ = signal.Safe(doCache)
+		StartEpisodePlayback(raw, format, threads())
 		return
 	}
 	go func() {
 		entries, err := ParsePage(ep.URL)
-		_ = signal.Safe(func() {
-			if err != nil || len(entries) == 0 {
+		if err != nil || len(entries) == 0 {
+			_ = signal.Safe(func() {
 				parseErr("第 " + strconv.Itoa(idx+1) + " 集未解析到视频源")
-				return
+			})
+			return
+		}
+		chosen := entries[0]
+		for _, e := range entries {
+			if e.Format == "m3u8" {
+				chosen = e
+				break
 			}
-			chosen := entries[0]
-			for _, e := range entries {
-				if e.Format == "m3u8" {
-					chosen = e
-					break
-				}
-			}
+		}
+		raw, format := chosen.URL, chosen.Format
+		_ = signal.Safe(func() {
 			parseErr("")
-			selectedURL(chosen.URL)
+			selectedURL(raw)
 			selectedLabel(ep.Title)
-			selectedFmt(strings.ToUpper(chosen.Format))
-			cacheKind(chosen.Format)
-			parseMsg(fmt.Sprintf("第 %d 集 · %s", idx+1, chosen.Format))
+			selectedFmt(strings.ToUpper(format))
+			cacheKind(format)
+			parseMsg(fmt.Sprintf("第 %d 集 · %s", idx+1, format))
+			dlState("done")
+			dlBytes("边下边播")
 		})
-		_ = signal.Safe(doCache)
+		StartEpisodePlayback(raw, format, threads())
 	}()
 }
 
