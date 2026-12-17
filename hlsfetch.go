@@ -95,17 +95,39 @@ func fetchText(client *http.Client, rawURL string, headers map[string]string) (s
 	return string(b), resp.Request.URL.String(), nil
 }
 
-// ffmpegBin 探测 ffmpeg 可执行文件。
+// ffmpegBin 探测 ffmpeg 可执行文件，优先级与 Rust 后端 util.rs::resolve_ffmpeg_bin 一致：
+//   1. FFMPEG_PATH 环境变量（显式指定）
+//   2. 应用可执行文件同目录（随包携带的裁剪版，零配置）
+//   3. PATH
+// HLS/DASH 合并这条链路走 Go 侧，必须与 Rust 播放解码用同一个 ffmpeg 定位口径。
 func ffmpegBin() (string, error) {
 	if p := os.Getenv("FFMPEG_PATH"); p != "" {
 		if _, err := os.Stat(p); err == nil {
 			return p, nil
 		}
 	}
+	// 应用同目录：Windows 带 .exe，Unix 无后缀。
+	if exe, err := os.Executable(); err == nil {
+		if p := findFFmpegInDir(filepath.Dir(exe)); p != "" {
+			return p, nil
+		}
+	}
 	if p, err := exec.LookPath("ffmpeg"); err == nil {
 		return p, nil
 	}
-	return "", fmt.Errorf("未找到 ffmpeg（设置 FFMPEG_PATH 或加入 PATH）")
+	return "", fmt.Errorf("未找到 ffmpeg（设置 FFMPEG_PATH、随包携带或加入 PATH）")
+}
+
+// findFFmpegInDir 在指定目录查找 ffmpeg（Windows 优先 .exe），找不到返回空串。
+// 纯函数（仅依赖目录参数），便于用临时目录单测「随包携带」场景。
+func findFFmpegInDir(dir string) string {
+	for _, name := range []string{"ffmpeg.exe", "ffmpeg"} {
+		p := filepath.Join(dir, name)
+		if _, err := os.Stat(p); err == nil {
+			return p
+		}
+	}
+	return ""
 }
 
 // FetchHLS 下载并合并 HLS 到本地文件。cb 回投进度（与 StartFetch 的 FetchProgress 同构）。

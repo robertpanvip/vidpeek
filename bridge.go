@@ -26,6 +26,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	rb "github.com/gox-projects/gox-backend/rust/go"
@@ -122,14 +123,43 @@ func fetchTitleFallback(raw string) string {
 
 // ParseAsync 在后台解析页面，解析完把结果写回 GX 声明的包级 signal（同一 package）。
 // signal.Safe 把写操作投递到 UI 线程，满足单线程响应式要求。
+// parseSeq 每次解析自增；回投时比对，防止超时/新解析的迟到结果覆盖当前状态。
+var parseSeq atomic.Int64
+
+// parseWatchdogMs 解析整体硬超时。解析链是串行策略（HTTP 各 12s + 浏览器兜底 40s），
+// 且 Windows 上 Chrome Cookie 的 DPAPI/SQLite 没有超时保护——任何一步卡住，
+// 旧实现里 parsing(false) 永远不会被调用，界面就一直转圈。watchdog 到点强制收尾。
+const parseWatchdogMs = 55000
+
 func ParseAsync(raw string) {
+	seq := parseSeq.Add(1)
 	parsing(true)
-	parseMsg("正在解析…")
+	parseMsg("正在同步 Cookie…")
 	parseErr("")
+	parseBy("")
+	// alive 判断本次解析是否仍是最新的一次；旧结果/超时后的迟到回投一律丢弃。
+	alive := func() bool { return parseSeq.Load() == seq }
+	// watchdog：整条解析链路的硬超时，覆盖串行策略最坏耗时（HTTP 12s + 浏览器 40s）。
+	// 到点若本次解析仍在进行，强制退出转圈并给出明确提示，绝不让界面无限转。
+	time.AfterFunc(time.Duration(parseWatchdogMs)*time.Millisecond, func() {
+		if !alive() {
+			return
+		}
+		parseSeq.Add(1) // 作废本次解析，迟到结果不会再回投
+		_ = signal.Safe(func() {
+			parsing(false)
+			parseErr(fmt.Sprintf("解析超时（超过 %d 秒），请检查网络或换一个地址；直链 mp4/m3u8 通常更快", parseWatchdogMs/1000))
+			parseMsg("解析超时")
+			parseBy("")
+		})
+	})
 	go func() {
 		// 先同步本机 Chrome Cookie（本地 SQLite 读取，通常几十毫秒），
 		// 确保后续 sniffer/下载请求都带上登录态；再开始解析。
 		cookieResult, cookieErr := sniffer.SyncChromeCookies(raw)
+		if !alive() {
+			return
+		}
 		cookieMsgText := ""
 		if cookieErr != nil {
 			cookieMsgText = "Cookie 同步失败：" + cookieErr.Error()
@@ -146,7 +176,12 @@ func ParseAsync(raw string) {
 			cookieCount(cookieResult.Count)
 		})
 
+		// 阶段进度：让「正在解析」不再是干等一个静态文案。
+		_ = signal.Safe(func() { parseMsg("正在抓取页面…") })
 		result, err := ParsePageTraced(raw)
+		if !alive() {
+			return
+		}
 		entries := result.Entries
 
 		// 剧集与剧名复用解析时已抓到的同一份 HTML，避免为它们各抓一遍页面
@@ -163,6 +198,9 @@ func ParseAsync(raw string) {
 			epTitle = sniffer.ExtractPageTitle(string(result.Body))
 		} else {
 			epTitle = fetchTitleFallback(raw)
+		}
+		if !alive() {
+			return
 		}
 
 		_ = signal.Safe(func() {

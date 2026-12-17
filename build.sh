@@ -6,6 +6,9 @@ cd "$(dirname "$0")"
 export GOTOOLCHAIN=auto
 export GOSUMDB=sum.golang.org
 export GOWORK=off
+# go.mod 只列直接依赖，间接依赖由 -mod=mod 在构建时自动补齐（不改写仓库 go.mod 的
+# 语义：CI/用户环境里缺 indirect require 时 go build 默认 readonly 会报 "updates needed"）。
+export GOFLAGS="${GOFLAGS:--mod=mod}"
 
 # 1) 构建 gox 编译器（GX → Go）
 if [ ! -x "${GOX_BIN:-/tmp/gox}" ]; then
@@ -27,18 +30,22 @@ if [ ! -f app.syso ]; then
   go run github.com/akavel/rsrc@v0.10.2 -ico vidpeek.ico -o app.syso
 fi
 
-# 输出名按目标平台带 .exe（Windows 产物名固定 vidpeek.exe，PE 补丁与打包依赖此名）
-if [ "$(go env GOOS 2>/dev/null || echo windows)" = "windows" ]; then
+# 目标平台统一判断（Windows 产物名固定 vidpeek.exe，PE 补丁与打包依赖此名）
+GOOS_T="${GOOS:-$(go env GOOS 2>/dev/null || echo windows)}"
+if [ "$GOOS_T" = "windows" ]; then
   OUT=vidpeek.exe
+  LDFLAGS="-s -w -H=windowsgui"
 else
   OUT=vidpeek
+  LDFLAGS="-s -w"
 fi
-go build -ldflags="-s -w -H=windowsgui" -o "$OUT" .
+go build -ldflags="$LDFLAGS" -o "$OUT" .
 
 # Windows GUI 子系统：cgo 走外部链接，Go 链接器对 PE 只在内链时设置 Subsystem
 # （pe.go），hostlink 不给 gcc 传 --subsystem，-extldflags=-mwindows 也会被忽略
 # ——双击仍会带出 cmd 黑框。这里后处理把 PE Optional Header 的 Subsystem
 # 字段 2(CONSOLE)→3(WINDOWS_GUI)，offset = pe(0x3c) + 4 + 20(COFF) + 68。
+if [ "$GOOS_T" = "windows" ]; then
 python - "$OUT" <<'PY'
 import struct, sys
 p = sys.argv[1]
@@ -50,6 +57,26 @@ if struct.unpack_from('<H', d, sub)[0] == 2:
     open(p, 'wb').write(d)
     print('PE subsystem -> WINDOWS_GUI')
 PY
+fi
 
-echo "构建完成：./vidpeek ($(du -h vidpeek | cut -f1))"
-echo "运行：./vidpeek  |  离屏截图：./vidpeek -offscreen -out ."
+# 4) 随包携带裁剪版 ffmpeg（可选）。
+#    Rust 后端按「FFMPEG_PATH → 应用同目录 → PATH」定位 ffmpeg（见 gox-backend
+#    util.rs::resolve_ffmpeg_bin）。若 bundled/ffmpeg/<平台>/ 下有裁剪版，复制到 exe
+#    同目录，用户即零配置；没有也不阻塞构建，运行时回退到系统 PATH。
+#    注意目录不能叫 vendor/——那会触发 Go 的 vendor 模式导致依赖解析失败。
+#    裁剪版用 scripts/build_ffmpeg.sh 生成（约 3.8MB，对比完整版 80MB+）。
+if [ "$GOOS_T" = "windows" ]; then
+  FFMPEG_BUNDLED="bundled/ffmpeg/windows/ffmpeg.exe"
+else
+  FFMPEG_BUNDLED="bundled/ffmpeg/linux/ffmpeg"
+fi
+if [ -f "$FFMPEG_BUNDLED" ]; then
+  cp -f "$FFMPEG_BUNDLED" "./$(basename "$FFMPEG_BUNDLED")"
+  echo "已随包携带 ffmpeg：$(basename "$FFMPEG_BUNDLED") ($(du -h "$FFMPEG_BUNDLED" | cut -f1))"
+else
+  echo "提示：未找到 $FFMPEG_BUNDLED，运行时将依赖系统 ffmpeg/PATH。"
+  echo "      用 bash scripts/build_ffmpeg.sh linux|windows 生成裁剪版后可随包携带。"
+fi
+
+echo "构建完成：./$OUT ($(du -h "$OUT" | cut -f1))"
+echo "运行：./$OUT  |  离屏截图：./$OUT -offscreen -out ."

@@ -51,6 +51,18 @@ bash build.sh          # gox build main.gx → main.go，再 go build → ./vidp
 ./vidpeek -offscreen -out .   # 无显示器下产出 preview.png + preview-tree.json
 ```
 
+**零配置 ffmpeg（推荐）**：程序按 `FFMPEG_PATH → 应用同目录 → PATH` 定位 ffmpeg。
+随包携带一个裁剪版即免安装（约 3.8MB，对比完整版 80MB+）：
+
+```bash
+bash scripts/build_ffmpeg.sh linux     # 或 windows（需 mingw-w64）
+bash build.sh                          # 自动把 bundled/ffmpeg/<平台>/ffmpeg 复制到 exe 同目录
+```
+
+裁剪版只保留播放所需能力（H.264/HEVC/VP9/AAC 解码、mp4/ts/flv/hls 解封装、
+rawvideo 输出、http/https 网络协议）。`scripts/build_ffmpeg.sh` 首次会下载 FFmpeg 源码，
+可用 `FFMPEG_SRC` / `FFMPEG_VERSION` 覆盖。未随包时自动回退系统 PATH 里的 ffmpeg。
+
 自定义下载目录：`GX_DOWNLOAD_DIR=/path ./vidpeek`（默认 `~/Videos/VidPeek`）。
 编译需 Go 1.27.4（`GOTOOLCHAIN=auto GOSUMDB=sum.golang.org`）。
 

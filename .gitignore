@@ -7,3 +7,10 @@ preview-tree.json
 vidpeek-downloads/
 *.part
 *.part.json
+
+# ffmpeg 裁剪版构建中间产物（源码树 + 编译目录，体积大）
+.ffmpeg-build/
+
+# build.sh 复制到 exe 同目录的 ffmpeg（bundled/ 里的成品单独保留，用于随包分发）
+/ffmpeg
+/ffmpeg.exe
