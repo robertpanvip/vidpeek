@@ -113,9 +113,11 @@ CFG=(
   --enable-filter=scale,format,aresample,anull,null,volume,atempo
   # mp4/mov muxer 供 HLS/DASH 边下边合并(-c copy ...dest.mp4)用；
   # rawvideo/null 供播放解码(输出 RGBA 管道)用；
-  # s16le 供音频播放：ffmpeg 解码出 s16le PCM 到 stdout，由 Rust waveOut 播放
+  # pcm_s16le 供音频播放：ffmpeg 解码出 s16le PCM 到 stdout，由 Rust waveOut 播放
   # （新版 ffmpeg 预编译包移除了 wasapi 输出设备，改用系统 waveOut 更可靠）。
-  --enable-muxer=null,rawvideo,mp4,mov,s16le
+  # 注意：configure 认组件名 pcm_s16le（不是运行时格式名 s16le），写 s16le 会被忽略，
+  # 导致音频链路无声——务必与 encoder=pcm_s16le 同时启用。
+  --enable-muxer=null,rawvideo,mp4,mov,pcm_s16le
   --enable-encoder=rawvideo,pcm_s16le
   "${EXTRA_CFG[@]}"
 )

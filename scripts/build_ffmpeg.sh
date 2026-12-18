@@ -113,7 +113,9 @@ CFG=(
   --enable-demuxer=mov,mp4,m4a,mpegts,flv,matroska,webm,hls,concat,image2,mp3,aac,flac,ogg,wav
   --enable-protocol="$PROTOCOLS"
   --enable-bsf=h264_mp4toannexb,hevc_mp4toannexb,aac_adtstoasc,extract_extradata
-  --enable-filter=scale,format,aresample,anull,null
+  # volume/atempo 供音量与倍速播放（audio.rs 走 -af volume=X / -af atempo=X）；
+  # 缺它们时设音量/倍速会让 ffmpeg 报 "No such filter" 导致音频链路中断。
+  --enable-filter=scale,format,aresample,anull,null,volume,atempo
   # mp4/mov muxer 供 HLS/DASH 边下边合并(-c copy ...dest.mp4)用；
   # rawvideo/null 供播放解码(输出 RGBA 管道)用；
   # pcm_s16le 供 Windows waveOut 声音链路(-f s16le pipe:1)用，缺它则无声。
