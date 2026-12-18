@@ -533,9 +533,7 @@ func RecordDemoInit() {
 	})
 	go func() {
 		time.Sleep(900 * time.Millisecond)
-		if vidHandle != nil {
-			vidHandle.Play()
-		}
+		VideoPlay()
 		// GX_RECORD_AUTO=1：按时间轴自动切集，供无人值守录屏使用（GUI 点击在无 WM 的 Xvfb 下不可靠）。
 		// 时间轴：0s 第50集 → 45s 第1集 → 95s 第2集 → 145s 第3集，切集间隔留足便于录制中看清。
 		if os.Getenv("GX_RECORD_AUTO") == "1" {
@@ -573,9 +571,7 @@ func RecordDemoSelectEpisode(idx int) {
 	})
 	go func() {
 		time.Sleep(700 * time.Millisecond)
-		if vidHandle != nil {
-			vidHandle.Play()
-		}
+		VideoPlay()
 	}()
 }
 
@@ -958,9 +954,7 @@ func aiSwitchTo(path, msg string) {
 	})
 	go func() {
 		time.Sleep(350 * time.Millisecond)
-		if vidHandle != nil {
-			vidHandle.Play()
-		}
+		VideoPlay()
 	}()
 }
 
@@ -1157,22 +1151,38 @@ func ResumeFetch() {
 // ---- Video ref 句柄（GX 通过 ref={bindVideo} 绑定，按钮调 videoPlay 等）----
 
 var vidHandle *scene.VideoHandle
+var audHandle *scene.AudioHandle
 
 func BindVideo(el *scene.Element) { vidHandle = el.GetVideo() }
+
+// BindAudio 绑定同源 audio 节点。video 原语只解 rawvideo 画面、无音频输出，
+// 声音由 audio 节点经 ffmpeg 直出平台音频设备；两者控制必须同步。
+func BindAudio(el *scene.Element) { audHandle = el.GetAudio() }
+
 func VideoPlay() {
 	if vidHandle != nil {
 		vidHandle.Play()
+	}
+	if audHandle != nil {
+		audHandle.Play()
 	}
 }
 func VideoPause() {
 	if vidHandle != nil {
 		vidHandle.Pause()
 	}
+	if audHandle != nil {
+		audHandle.Pause()
+	}
 }
 func VideoReplay() {
 	if vidHandle != nil {
 		vidHandle.Stop()
 		vidHandle.Play()
+	}
+	if audHandle != nil {
+		audHandle.Stop()
+		audHandle.Play()
 	}
 }
 
@@ -1213,10 +1223,13 @@ func IcoFullscreen() *scene.Instance     { return IcoSVG(svgFullscreenEnter, "15
 func IcoExitFullscreen() *scene.Instance { return IcoSVG(svgFullscreenExit, "15", "#f5f5f7") }
 func IcoAI() *scene.Instance             { return IcoSVG(svgAISparkles, "14", "#f5f5f7") }
 
-// VideoRate 通过 ref 设置倍速。
+// VideoRate 通过 ref 设置倍速（音画同步）。
 func VideoRate(r float64) {
 	if vidHandle != nil {
 		vidHandle.SetPlaybackRate(r)
+	}
+	if audHandle != nil {
+		audHandle.SetPlaybackRate(r)
 	}
 }
 
@@ -1414,9 +1427,7 @@ func Launch(build func() any) {
 				playing(true)
 			})
 			time.Sleep(600 * time.Millisecond)
-			if vidHandle != nil {
-				vidHandle.Play()
-			}
+			VideoPlay()
 		}()
 	}
 	// 录制演示模式：注入完整「已解析 + 播放中 + 剧集列表」状态，
@@ -1686,9 +1697,9 @@ var inputDrag struct {
 	scrollDir int
 }
 
-const dragEdgePx = 14.0  // 距内容区边缘多少像素内触发自动滚动
-const dragStepRune = 2   // 每次滚动的 rune 步长
-const dragTickMs = 40    // 自动滚动间隔
+const dragEdgePx = 14.0 // 距内容区边缘多少像素内触发自动滚动
+const dragStepRune = 2  // 每次滚动的 rune 步长
+const dragTickMs = 40   // 自动滚动间隔
 
 // stopDragScroll 停止边缘自动滚动 ticker（在 UI 线程调用）。
 func stopDragScroll() {
