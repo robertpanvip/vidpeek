@@ -127,7 +127,12 @@ jobs:
           cd vidpeek
           NAME="VidPeek-${TAG}-windows-x64"
           mkdir -p "../pkg/${NAME}"
-          cp vidpeek.exe wglcompat.dll "../pkg/${NAME}/"
+          # build.sh 已把 bundled/ffmpeg/windows/ffmpeg.exe 复制到本目录（同名
+          # ffmpeg.exe）。三者缺一不可：exe 渲染、wglcompat.dll 启动、ffmpeg
+          # 解码画面+声音+探测时长。旧版只打了 exe+dll，用户 PATH 无 ffmpeg 时
+          # 画面/声音/进度条全部失效——务必随包携带。
+          test -f ffmpeg.exe || { echo "致命：缺少随包 ffmpeg.exe，终止打包" >&2; exit 1; }
+          cp vidpeek.exe wglcompat.dll ffmpeg.exe "../pkg/${NAME}/"
           cd ../pkg
           powershell -NoProfile -Command "Compress-Archive -Path '${NAME}' -DestinationPath '${NAME}.zip' -Force"
 
@@ -146,8 +151,8 @@ jobs:
             **VidPeek 视频快取** — 网页视频解析 + 多线程下载 + 本地播放（Windows x64）
 
             ## 使用说明
-            - 解压后保持 `vidpeek.exe` 与 `wglcompat.dll` 同目录（缺 DLL 无法启动）
-            - 视频播放功能需要系统 PATH 中安装 [ffmpeg](https://ffmpeg.org/download.html)
+            - 解压后保持 `vidpeek.exe`、`wglcompat.dll`、`ffmpeg.exe` 三者同目录，缺一不可
+            - **已随包携带裁剪版 ffmpeg**，画面解码、声音播放、时长/进度条全靠它，无需另行安装
             - 双击运行，无需其他环境；图形后端自动选择（Vulkan / Dx12 / OpenGL）
 
             ## 构建

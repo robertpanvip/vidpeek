@@ -84,7 +84,10 @@ fi
 #      - 协议  : file / http / https / tcp / tls / crypto / data / pipe / concat
 #                （Linux 用 openssl，Windows 用系统 SChannel，都不增大体积）
 #      - bitstream filter: h264_mp4toannexb / hevc_mp4toannexb / aac_adtstoasc
-#      - 输出  : rawvideo(rgba) + null muxer；scale / format / aresample 滤镜
+#      - 输出  : rawvideo(rgba) + s16le(PCM 音频) + null muxer；scale / format / aresample 滤镜
+#      - pcm_s16le muxer 是 Windows 声音链路的硬依赖：audio.rs 走 `-f s16le pipe:1`
+#        把解码出的 PCM 交给 waveOut；缺了它 ffmpeg 直接报 "Unknown format"，
+#        画面/进度条正常但彻底无声。务必与 encoder=pcm_s16le 同时启用。
 #    不做视频转码编码（仅启用 rawvideo/pcm 用于输出管道），不生成 ffplay/ffprobe。
 CFG=(
   --prefix="$BUILD_DIR/install"
@@ -112,8 +115,10 @@ CFG=(
   --enable-bsf=h264_mp4toannexb,hevc_mp4toannexb,aac_adtstoasc,extract_extradata
   --enable-filter=scale,format,aresample,anull,null
   # mp4/mov muxer 供 HLS/DASH 边下边合并(-c copy ...dest.mp4)用；
-  # rawvideo/null 供播放解码(输出 RGBA 管道)用。
-  --enable-muxer=null,rawvideo,mp4,mov
+  # rawvideo/null 供播放解码(输出 RGBA 管道)用；
+  # pcm_s16le 供 Windows waveOut 声音链路(-f s16le pipe:1)用，缺它则无声。
+  # 注意：configure 认组件名 pcm_s16le（不是运行时格式名 s16le），写 s16le 会被忽略。
+  --enable-muxer=null,rawvideo,mp4,mov,pcm_s16le
   --enable-encoder=rawvideo,pcm_s16le
   "${EXTRA_CFG[@]}"
 )
