@@ -667,6 +667,79 @@ func (b *RangeBuffer) Buffered() int64 {
 	return b.buffered
 }
 
+// ReadyChunks 返回从块 0 开始、已连续就绪（chunkReady）的块数量。
+// 起播水位用它判断：只有头部连续就绪，ffmpeg 顺序读才不会立刻撞上未下载块。
+func (b *RangeBuffer) ReadyChunks() int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	n := 0
+	for i := range b.chunks {
+		if b.chunks[i].state != chunkReady {
+			break
+		}
+		n++
+	}
+	return n
+}
+
+// WaitWarm 等待前 want 个块连续就绪，最多等 timeout。返回实际连续就绪块数。
+// 起播前调用，避免"缓冲还是空的就开始播放"导致 ffmpeg 一读就阻塞、画面卡顿。
+// 超时后返回当前水位——慢源上宁可带少量缓冲先播，也不要无限等待。
+// 失败块（chunkFailed）视为就绪（否则会一直等到一个坏块的重试超时）。
+func (b *RangeBuffer) WaitWarm(want int, timeout time.Duration) int {
+	if want < 0 {
+		want = 0
+	}
+	if want > len(b.chunks) {
+		want = len(b.chunks)
+	}
+	deadline := time.Now().Add(timeout)
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for {
+		// 无 Range 的降级流：seqWorker 不填 chunk state，改按已缓冲字节判断。
+		if b.noRange {
+			// 用 want 个标准块大小作为目标水位。
+			target := int64(want) * b.chunkSize
+			if b.buffered >= target || b.seqDone || b.seqErr != nil || b.closed || time.Now().After(deadline) {
+				return int(b.buffered / b.chunkSize)
+			}
+			wake := time.AfterFunc(time.Until(deadline), func() {
+				b.mu.Lock()
+				b.cond.Broadcast()
+				b.mu.Unlock()
+			})
+			b.cond.Wait()
+			wake.Stop()
+			continue
+		}
+		ready := 0
+		for i := 0; i < want; i++ {
+			s := b.chunks[i].state
+			if s == chunkReady || s == chunkFailed {
+				ready++
+			} else {
+				break
+			}
+		}
+		if ready >= want || b.closed {
+			return ready
+		}
+		remain := time.Until(deadline)
+		if remain <= 0 {
+			return ready
+		}
+		// 用定时唤醒避免永久阻塞：另起一次性 goroutine 在 deadline/心跳到达时 Broadcast。
+		wake := time.AfterFunc(remain, func() {
+			b.mu.Lock()
+			b.cond.Broadcast()
+			b.mu.Unlock()
+		})
+		b.cond.Wait()
+		wake.Stop()
+	}
+}
+
 // Close 停止所有 worker 并释放连接；可重复调用。
 func (b *RangeBuffer) Close() {
 	b.stopOnce.Do(func() {

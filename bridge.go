@@ -1010,7 +1010,7 @@ func StartStreamProxy(raw string, threads int) string {
 		return ""
 	}
 	buf, err := NewRangeBuffer(raw, threads,
-		WithChunkSize(1<<20), WithLookahead(8),
+		WithChunkSize(1<<20), WithLookahead(16),
 		// 起播加速：开头 2 块用 128KB（实测首块 1MB 需 2.4s、64KB 仅 1.6s），
 		// 让播放器更早拿到首帧数据；后续块恢复 1MB 保证吞吐。
 		WithHeadChunkSize(128<<10, 2),
@@ -1018,6 +1018,13 @@ func StartStreamProxy(raw string, threads int) string {
 	if err != nil {
 		return ""
 	}
+	// 起播预缓冲：等头部若干块真正落盘再交给 ffmpeg。
+	// 关键修复——旧逻辑 enqueue 完头部块就立即返回 URL，此时 buffered≈0，
+	// 网络慢时 ffmpeg 一读就撞上未就绪块、阻塞在 ReadAt 的 cond.Wait，
+	// 表现为"一卡一卡 + 音画不同步"。攒够水位再起播把卡顿挡在播放之前。
+	// 本函数在 StartEpisodePlayback 的 goroutine 中调用，可安全等待；
+	// 上限 12s，慢源仍能在超时后带已下部分起播，不会无限卡住。
+	buf.WaitWarm(4, 12*time.Second)
 	px, err := NewStreamProxy(buf)
 	if err != nil {
 		buf.Close()
