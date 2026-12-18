@@ -6,6 +6,9 @@ cd "$(dirname "$0")"
 export GOTOOLCHAIN=auto
 export GOSUMDB=sum.golang.org
 export GOWORK=off
+# cgo 必须开启：Rust 后端（libgxbackend_rust.a）与 winmm/waveOut 音频经 cgo 链接。
+# 默认 shell 里 CGO_ENABLED 可能为 0（会导致 "C source files not allowed: bridge.c"）。
+export CGO_ENABLED=1
 # go.mod 只列直接依赖，间接依赖由 -mod=mod 在构建时自动补齐（不改写仓库 go.mod 的
 # 语义：CI/用户环境里缺 indirect require 时 go build 默认 readonly 会报 "updates needed"）。
 export GOFLAGS="${GOFLAGS:--mod=mod}"
@@ -73,6 +76,12 @@ fi
 if [ -f "$FFMPEG_BUNDLED" ]; then
   cp -f "$FFMPEG_BUNDLED" "./$(basename "$FFMPEG_BUNDLED")"
   echo "已随包携带 ffmpeg：$(basename "$FFMPEG_BUNDLED") ($(du -h "$FFMPEG_BUNDLED" | cut -f1))"
+  # ffprobe：Rust probe() 读取时长，进度条/时间显示依赖它。
+  FFPROBE_BUNDLED="${FFMPEG_BUNDLED/ffmpeg/ffprobe}"
+  if [ -f "$FFPROBE_BUNDLED" ]; then
+    cp -f "$FFPROBE_BUNDLED" "./$(basename "$FFPROBE_BUNDLED")"
+    echo "已随包携带 ffprobe：$(basename "$FFPROBE_BUNDLED") ($(du -h "$FFPROBE_BUNDLED" | cut -f1))"
+  fi
 else
   echo "提示：未找到 $FFMPEG_BUNDLED，运行时将依赖系统 ffmpeg/PATH。"
   echo "      用 bash scripts/build_ffmpeg.sh linux|windows 生成裁剪版后可随包携带。"

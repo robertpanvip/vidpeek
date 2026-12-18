@@ -1186,6 +1186,55 @@ func VideoReplay() {
 	}
 }
 
+// 说明：audio 节点的句柄 audHandle 与 BindAudio 定义在上方 Video ref 区——
+// VideoPlay/Pause/Replay/Rate 已内置 audio 同步（统一入口），GX 侧只调 Video*。
+// 声音由 Rust 后端把同源 s16le PCM 经 waveOut 播放（新版 ffmpeg 无 wasapi）。
+
+// ---- 进度条 seek ----
+
+// gSeekWin 在 GUI 启动时保存窗口句柄，供进度条点击把 x 坐标换算成 0..1 比例。
+var gSeekWin *rb.Window
+
+// VideoSeek 跳到指定秒数（video 原语按 seek-to 重建解码器），并同步 audio 节点，
+// 作为 GX 侧 seek 的统一入口。
+func VideoSeek(sec float64) {
+	if vidHandle != nil {
+		vidHandle.Seek(sec)
+	}
+	if audHandle != nil {
+		audHandle.Seek(sec)
+	}
+}
+
+// VideoSeekAtX 把点击的窗口 x 坐标换算成进度条 0..1 比例：按 testid=seekbar
+// 找到进度条布局盒 (bx,bw)，ratio=(x-bx)/bw，钳制到 [0,1]。找不到盒子时回退 0。
+func VideoSeekAtX(x float64) float64 {
+	w := gSeekWin
+	if w == nil {
+		return 0
+	}
+	for _, b := range w.DebugAllBoxes() {
+		tid, _ := b["testid"].(string)
+		if tid != "seekbar" {
+			continue
+		}
+		bx, _ := b["x"].(float64)
+		bw, _ := b["w"].(float64)
+		if bw <= 0 {
+			return 0
+		}
+		r := (x - bx) / bw
+		if r < 0 {
+			r = 0
+		}
+		if r > 1 {
+			r = 1
+		}
+		return r
+	}
+	return 0
+}
+
 // ---- 离屏 / 启动 ----
 
 func OffscreenMode() bool { return os.Getenv("GX_OFFSCREEN") != "" }
@@ -1318,6 +1367,7 @@ func Launch(build func() any) {
 
 	win := handle.WindowOf(appWin).(*rb.Window)
 	win.BindApp(appWin)
+	gSeekWin = win // 进度条点击按 x 坐标换算 seek 比例
 	// 超长文本改用纯 Go rune 窗口截断：循环注入窗口容量（框宽/字宽），
 	// 绕开 Rust scroll-left 绘制期平移把文本裁掉的缺陷。
 	startInputWindowLoop(appWin, win)

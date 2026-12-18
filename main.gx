@@ -249,6 +249,18 @@ func cycleRate() {
     VideoRate(rate)
 }
 
+// seekAt 进度条点击：按点击 x 在进度条盒子里的比例跳转到对应时间点。
+// 视频帧由 video 节点显示、声音由独立 audio 节点播放，两者都按 seek-to 重建解码，
+// 因此同时驱动两者保持音画同步。
+func seekAt(ctx scene.EventContext) {
+    if ctx.Synthetic == nil || playDuration <= 0 { return }
+    let sec = VideoSeekAtX(ctx.Synthetic.X) * playDuration
+    if sec < 0 { sec = 0 }
+    if sec > playDuration { sec = playDuration }
+    playTime = sec
+    VideoSeek(sec)
+}
+
 // 全屏：委托 bridge 切窗口，并把权威状态回投到 GX signal（控制图标）。
 func toggleFullscreen() {
     fullscreen = ToggleFullscreen()
@@ -399,6 +411,9 @@ func Stage(props scene.Props) *scene.Instance {
             // 保证音画同步启停/倍速，src 变化后端自动重启解码。
             if videoSrc != "" {
                 <video ref={BindVideo} src={videoSrc} playing={playing} autoplay="true" width={fmt.sprint(videoW)} height={fmt.sprint(videoH)} object-fit="contain" bg="#000000"/>
+                // 声音独立节点：video 原语只解码 RGBA 帧不播声音，audio 原语把
+                // 同一路源解码为 s16le PCM 经系统 waveOut 播放（新版 ffmpeg 已移除
+                // wasapi 输出设备）。两者共享 playing/rate/seek，由 bridge 同步控制。
                 <audio ref={BindAudio} src={videoSrc} playing={playing} autoplay="true" loop="true" playback-rate={fmt.sprint(rate)}/>
             }
             if videoSrc == "" {
@@ -434,8 +449,8 @@ func Stage(props scene.Props) *scene.Instance {
 
         // 3) 玻璃控制条浮层（贴底：bottom/left/right=0）
         <div position="absolute" bottom="0" left="0" right="0" padding="12 20 16" bg="#0b0b0dd9" border-top={C_GLASS_EDGE} border-top-width="1" flex-direction="column" gap="10">
-            <div bg="#ffffff24" height="4" border-radius="999" width="100%">
-                <div bg={C_ACCENT} height="4" border-radius="999" width={fmt.sprint(PlayPercent(playTime, playDuration, dlPercent), "%")}/>
+            <div gx-role="button" testid="seekbar" onClick={seekAt} bg="#ffffff24" height="6" border-radius="999" width="100%" title="点击跳转播放进度">
+                <div bg={C_ACCENT} height="6" border-radius="999" width={fmt.sprint(PlayPercent(playTime, playDuration, dlPercent), "%")}/>
             </div>
             <div flex-direction="row" align-items="center" gap="12" width="100%">
                 <div gx-role="button" onClick={togglePlay} bg="#ffffff14" border={C_GLASS_EDGE} border-width="1" width="34" height="34" border-radius="999" flex-direction="column" align-items="center" justify-content="center">
