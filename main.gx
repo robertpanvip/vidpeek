@@ -402,7 +402,7 @@ func Stage(props scene.Props) *scene.Instance {
                     <LoadingOrb title={PickStr(parsing, "正在解析片源…", "正在准备播放…")} sub={PickStr(parsing, PickStr(parseBy == "", parseMsg, parseBy + " · " + parseMsg), PickStr(dlBytes == "", "多线程快取中", dlSpeed + " · " + dlBytes))}/>
                 }
                 if !(parsing || (dlState == "running" && selectedLabel != "")) {
-                    <div bg="#ffffff0f" border={C_GLASS_EDGE} border-width="1" width="76" height="76" border-radius="999" flex-direction="column" align-items="center" justify-content="center" box-shadow="0 10px 34px 2px rgba(0,0,0,0.4)">
+                    <div gx-role="button" onClick={togglePlay} bg="#ffffff0f" border={C_GLASS_EDGE} border-width="1" width="76" height="76" border-radius="999" flex-direction="column" align-items="center" justify-content="center" box-shadow="0 10px 34px 2px rgba(0,0,0,0.4)">
                         {Ico("play", "32", C_TEXT)}
                     </div>
                     <span color={C_TEXT} font-size="18" weight="bold">选一个片源，开始观看</span>

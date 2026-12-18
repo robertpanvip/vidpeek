@@ -699,6 +699,7 @@ func StartAIUpscale() {
 // downloadAIModel 后台下载模型，复用 stdout 协议回投进度；返回是否成功。
 func downloadAIModel(py, script string) bool {
 	cmd := exec.Command(py, script, "--ensure-model")
+	cmd.SysProcAttr = noWindowAttr()
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		postAIError("无法启动模型下载: " + err.Error())
@@ -765,6 +766,7 @@ func InstallAIDeps() {
 	})
 	go func() {
 		cmd := exec.Command(py, script, "--install-deps")
+		cmd.SysProcAttr = noWindowAttr()
 		stdout, err := cmd.StdoutPipe()
 		if err != nil {
 			postAIError("无法启动安装: " + err.Error())
@@ -819,7 +821,9 @@ func InstallAIDeps() {
 // runAIUpscale 在后台执行：探测 -> 超分 -> 切换播放。
 func runAIUpscale(py, script string) {
 	// 1) 探测环境
-	probeOut, err := exec.Command(py, script, "--probe").CombinedOutput()
+	probeCmd := exec.Command(py, script, "--probe")
+	probeCmd.SysProcAttr = noWindowAttr()
+	probeOut, err := probeCmd.CombinedOutput()
 	if err != nil {
 		postAIError("环境探测失败: " + firstLine(string(probeOut)))
 		return
@@ -881,6 +885,7 @@ func runAIUpscale(py, script string) {
 
 	// 3) 启动超分：--device auto 让脚本按 CUDA 自动选半精度或 CPU。
 	cmd := exec.Command(py, script, src, dst, "--scale", "2", "--device", "auto")
+	cmd.SysProcAttr = noWindowAttr()
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		postAIError("无法启动超分: " + err.Error())

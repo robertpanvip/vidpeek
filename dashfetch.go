@@ -133,6 +133,7 @@ func FetchDASH(mpdURL, dest string, threads int, cb func(FetchProgress)) {
 		"-movflags", "+faststart",
 		"-y", dest,
 	)
+	cmd.SysProcAttr = noWindowAttr()
 	var ffErr strings.Builder
 	cmd.Stdout = io.Discard
 	cmd.Stderr = &ffErr

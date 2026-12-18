@@ -15,8 +15,8 @@ func TestWaitAnimationRotateOnDrawnImage(t *testing.T) {
 		name string
 		inst *scene.Instance
 	}{
-		{"LoadingOrb", LoadingOrb(scene.Props{"title": "正在解析片源…", "sub": "test"})},
-		{"SpinnerRing", SpinnerRing(scene.Props{})},
+		{"LoadingOrb", p_LoadingOrb(scene.Props{"title": "正在解析片源…", "sub": "test"})},
+		{"SpinnerRing", p_SpinnerRing(scene.Props{})},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
