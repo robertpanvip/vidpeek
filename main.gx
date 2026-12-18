@@ -629,13 +629,13 @@ func App(props scene.Props) *scene.Instance {
                             <SectionLabel text="剧集"/>
                             <span color={C_ACCENT} font-size="11" weight="bold">{fmt.sprint(currentEp + 1, " / ", len(episodes))}</span>
                         </div>
-                        // 集数网格独立滚动：右栏整体 overflow 在 Windows 上曾出现滚不动/
-                        // 无滚动条，这里给集数区固定像素高度 + 自己的 overflow:auto，
-                        // 集数多时在本容器内滚，不依赖外层右栏滚动（宽度 18%×5 + gap）。
-                        <div flex-direction="row" flex-wrap="wrap" gap="6" width="100%" height="152" overflow="auto">
+                        // 集数网格不再单独 overflow：嵌套两个 overflow:auto 会画出两根
+                        // 滚动条（右栏一根 + 网格一根）。统一交给右栏整体滚动，只保留一根。
+                        // 右栏已是固定像素高度 + overflow:auto，内容超高时整体可滚。
+                        <div flex-direction="row" flex-wrap="wrap" gap="6" width="100%">
                             <For each={EpisodeIndices(len(episodes))} key={(i int) => i}>{(i int) => <div width="18%"><EpisodeChip idx={i}/></div>}</For>
                         </div>
-                        <span color={C_TEXT3} font-size="10">点集数切换 · 舞台底部也可上一集/下一集（集数多时在上方网格内滚动）</span>
+                        <span color={C_TEXT3} font-size="10">点集数切换 · 舞台底部也可上一集/下一集（集数多时在右栏内滚动）</span>
                     </div>
                 }
 
