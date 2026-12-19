@@ -251,54 +251,16 @@ func EpisodeIndices(n int) []int {
 	return out
 }
 
-// ---- 剧集网格分页 ----
-// 581 集全量渲染时，每次 Go 推帧（播放中 videotime/audiotime 事件每 250ms 一个）
-// 都触发 Rust 全量布局+文本整形，单帧 100ms+（首帧 2.6s），渲染循环被压到 2Hz，
-// 表现为播放卡顿。分页每页只渲染 40 格，把重建成本压回 ~5ms。
-
-// epPerPage 每页剧集格子数（18% 宽 × 5 列/行 × 8 行）。
-const epPerPage = 40
-
-// EpPageCount 总页数（至少 1）。
-func EpPageCount(n int) int {
-	if n <= 0 {
-		return 1
+// ---- 剧集网格局部滚动 ----
+// 剧集区用固定视口高度 + overflow:auto 独立滚动，不采用分页，也不让右栏整体滚动。
+// 右栏总高 winH-90，减去上部固定段（片源输入/解析/可用视频/剧集标题/快取线程，
+// 约 430px）即为剧集网格可视高度；小窗口时保底 160px，保证滚动条始终可用。
+func EpGridHeight(winH int) int {
+	h := winH - 90 - 430
+	if h < 160 {
+		h = 160
 	}
-	return (n + epPerPage - 1) / epPerPage
-}
-
-// EpClampedPage 把页码钳制到合法范围（episodes 变化/切源后旧页码越界时兜底）。
-func EpClampedPage(page, n int) int {
-	maxPage := EpPageCount(n) - 1
-	if page > maxPage {
-		page = maxPage
-	}
-	if page < 0 {
-		page = 0
-	}
-	return page
-}
-
-// EpPageStart 返回某页第一集的绝对集索引（带钳制）。
-func EpPageStart(page, n int) int {
-	return EpClampedPage(page, n) * epPerPage
-}
-
-// EpPageIndices 返回某页的绝对集索引切片（分页渲染用）。
-func EpPageIndices(n, page int) []int {
-	if n <= 0 {
-		return nil
-	}
-	start := EpPageStart(page, n)
-	end := start + epPerPage
-	if end > n {
-		end = n
-	}
-	out := make([]int, 0, end-start)
-	for i := start; i < end; i++ {
-		out = append(out, i)
-	}
-	return out
+	return h
 }
 
 // FetchEpisodes 暴露剧集解析给同 package 的测试/GX 调用。
