@@ -162,6 +162,13 @@ rawvideo 输出、http/https 网络协议）。`scripts/build_ffmpeg.sh` 首次�
      丢掉该补丁 → 剧集容器 scroll-top 瞬间归 0、滚动位置弹回顶部、thumb 不动导致滚动条淡出。
      修复：全量帧重建前按 nid 递归收集所有非零 scroll-top，重建后按 nid 恢复（nid 跨帧稳定，
      换片源容器重建则自然不恢复）。增量帧路径不受影响。
+   - 没播放时滚一下就不动/滚动条消失（v0.2.15）：**不播放视频、只滚剧集列表**时，滚一下能动、
+     再滚就滚不动，滚动条随即消失。根因是惯性帧没置脏——`tick_scroll` 逐帧推进惯性、写回
+     scroll-top 后没置 `frame_dirty`，而滚动偏移是烘焙进 DisplayList 的；滚轮当下那一帧由
+     滚动路由置脏重建一次，之后的惯性帧 `need_rebuild=false` 沿用旧帧、画面冻结，滚动条
+     thumb 位置也不更新、idle 累积到 1.7s 后淡出。播放时 Go 每帧发帧恰好掩盖此问题，不播放
+     才暴露。修复：惯性推进产生可见变化时置 `frame_dirty`，走 emit 纯滚动帧缓存路径（不牺牲
+     性能）。后端 rust-v0.5.6。
 1. **站点登录态**：全局请求头注册表贯通 sniffer 抓取、多线程下载、多段缓冲播放与 HLS/DASH 分片下载。
    - **自动同步 Chrome Cookie**（推荐）：粘贴网页地址点「解析」时，自动从本机 Chrome/Edge/Chromium
      读取该站点 Cookie 并注入（只读本地 SQLite，不联网不上传）。也可点片源栏的「同步 Cookie」按钮手动刷新。
