@@ -620,11 +620,10 @@ func App(props scene.Props) *scene.Instance {
             // 右：片源栏（全屏时隐藏）。高度必须是固定像素（不能 100%）——本布局引擎的 100%
             // 会被内容撑开，box 高 == 内容高导致 overflow:auto 的 max_scroll=0 滚不动。
             // winH 是窗口逻辑高度，减去 header(58)+padding(32) 得可视高度。
-            // 整栏用 overflow:clip 裁剪但不画滚动条：后端 scrollable() 把 hidden 也算滚动容器，
-            // 内容超高时 hidden 会在右栏右侧画一根滚动条，与剧集网格那根叠成两根。
-            // clip 只裁剪、不建滚动容器、不画滚动条，滚动交给剧集网格，只留一根。
+            // 整栏 overflow:hidden 裁剪内容、不画滚动条；滚动交给剧集网格局部容器，只留一根。
+            // 后端已修复 bug（shows_scrollbar 只认 auto/scroll），hidden 超高不再画死滚动条。
             if !fullscreen {
-            <div bg={C_PANEL} border-radius={R_PANEL} corner-style={SQUI} padding="16" flex-direction="column" gap="12" width="360" height={fmt.sprint(winH - 90)} overflow="clip">
+            <div bg={C_PANEL} border-radius={R_PANEL} corner-style={SQUI} padding="16" flex-direction="column" gap="12" width="360" height={fmt.sprint(winH - 90)} overflow="hidden">
                 <div flex-direction="column" gap="3">
                     <span color={C_TEXT} font-size="17" weight="bold">片源</span>
                     <span color={C_TEXT2} font-size="11">粘贴网页地址，解析出可播放的视频</span>
