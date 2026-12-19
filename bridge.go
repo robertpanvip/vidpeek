@@ -298,16 +298,34 @@ func StartEpisodePlayback(raw, format string, th int) {
 		src := raw
 		f := strings.ToLower(format)
 		if f != "m3u8" && f != "mpd" {
-			if proxied := StartStreamProxy(raw, th); proxied != "" {
-				src = proxied
+			proxied, err := StartStreamProxy(raw, th)
+			if err != nil || proxied == "" {
+				// 建代理失败：不要回投原始 URL 让 ffmpeg 裸连（易被防盗链挡→黑屏无反馈），
+				// 而是明确告知用户，并把播放态复位。
+				_ = signal.Safe(func() {
+					playing(false)
+					videoErr("缓冲代理建立失败：" + errText(err) + "。请检查网络或换一个片源")
+				})
+				return
 			}
+			src = proxied
 		}
+		markPlayStart()
 		_ = signal.Safe(func() {
+			videoErr("")
 			videoSrc(src)
 			playing(true)
 			VideoPlay()
 		})
 	}()
+}
+
+// errText 把可能为 nil 的 error 转成可读文案。
+func errText(err error) string {
+	if err == nil {
+		return "源不可达"
+	}
+	return err.Error()
 }
 
 // StartPlayAsync 供 GX 的 doPlay 调用：在后台线程建本地缓冲代理并预热，
@@ -324,11 +342,19 @@ func StartPlayAsync(raw, format string, th int) {
 		src := raw
 		f := strings.ToLower(format)
 		if f != "m3u8" && f != "mpd" {
-			if proxied := StartStreamProxy(raw, th); proxied != "" {
-				src = proxied
+			proxied, err := StartStreamProxy(raw, th)
+			if err != nil || proxied == "" {
+				_ = signal.Safe(func() {
+					playing(false)
+					videoErr("缓冲代理建立失败：" + errText(err) + "。请检查网络或换一个片源")
+				})
+				return
 			}
+			src = proxied
 		}
+		markPlayStart()
 		_ = signal.Safe(func() {
+			videoErr("")
 			videoSrc(src)
 			playing(true)
 			VideoPlay()
@@ -1042,10 +1068,10 @@ var activeProxy *StreamProxy
 // StartStreamProxy 为直链建立本地多段缓冲代理，返回给 <video src> 的 URL。
 // 只对单文件直链（mp4/webm/mov）有意义；m3u8 是分片清单，走 HLS 合并链路。
 // 建立失败返回空串，由调用方回退远端直连，保证不因缓冲能力缺失而播不了。
-func StartStreamProxy(raw string, threads int) string {
+func StartStreamProxy(raw string, threads int) (string, error) {
 	CloseStreamProxy()
 	if raw == "" {
-		return ""
+		return "", fmt.Errorf("片源地址为空")
 	}
 	buf, err := NewRangeBuffer(raw, threads,
 		WithChunkSize(1<<20), WithLookahead(16),
@@ -1054,7 +1080,7 @@ func StartStreamProxy(raw string, threads int) string {
 		WithHeadChunkSize(128<<10, 2),
 		WithHeader(sniffer.GlobalHeaders()))
 	if err != nil {
-		return ""
+		return "", err
 	}
 	// 起播预缓冲：等头部若干块真正落盘再交给 ffmpeg。
 	// 关键修复——旧逻辑 enqueue 完头部块就立即返回 URL，此时 buffered≈0，
@@ -1069,10 +1095,10 @@ func StartStreamProxy(raw string, threads int) string {
 	px, err := NewStreamProxy(buf)
 	if err != nil {
 		buf.Close()
-		return ""
+		return "", err
 	}
 	activeProxy = px
-	return px.URL()
+	return px.URL(), nil
 }
 
 // CloseStreamProxy 关闭当前代理（切集/换源时调用），释放缓冲与连接。
@@ -1325,6 +1351,46 @@ func IcoAI() *scene.Instance             { return IcoSVG(svgAISparkles, "14", "#
 // seek-to，切倍速就会跳回开头（实测 00:11→00:01）。用这个缓存锚定当前位置。
 var gPlaySec atomic.Value // float64
 
+// gPlayStartNano 记录本轮起播（videoSrc 回投）的墙钟时刻，供起播看门狗判定卡死。
+var gPlayStartNano atomic.Int64
+var gPlayWatchdogFired atomic.Bool
+
+func markPlayStart() {
+	gPlayStartNano.Store(time.Now().UnixNano())
+	gPlayWatchdogFired.Store(false)
+}
+
+// 起播看门狗：videoSrc 回投后，若 15s 内后端既没出帧（duration 仍 0）也没有
+// 明确的 error 事件，判定为卡死，回投超时提示。避免 ffmpeg 静默挂起时黑屏无反馈。
+// 由 startVideoProgressLoop 每 200ms 调用。
+const playWatchdogMs = 15000
+
+func checkPlayWatchdog(hasVideo bool, duration float64) {
+	if !hasVideo {
+		gPlayStartNano.Store(0) // video 消失：复位，等下一次出现重新打点
+		return
+	}
+	start := gPlayStartNano.Load()
+	if start == 0 {
+		// 未显式打点（如 m3u8 直接 videoSrc 路径）：video 节点首次出现即打点。
+		gPlayStartNano.Store(time.Now().UnixNano())
+		return
+	}
+	if gPlayWatchdogFired.Load() || duration > 0 {
+		return // 已报警或已出帧
+	}
+	if time.Since(time.Unix(0, start)) < playWatchdogMs*time.Millisecond {
+		return
+	}
+	if !gPlayWatchdogFired.CompareAndSwap(false, true) {
+		return
+	}
+	fmt.Println("[play] 起播看门狗超时 -> 显示提示")
+	_ = signal.Safe(func() {
+		videoErr("视频长时间未出画面：片源响应过慢或已失效，请重试或换一个片源")
+	})
+}
+
 func currentPlaySec() float64 {
 	if v := gPlaySec.Load(); v != nil {
 		if f, ok := v.(float64); ok {
@@ -1531,6 +1597,21 @@ func Launch(build func() any) {
 			inputDrag.active = false
 			stopDragScroll()
 			widgets.ClearInputWindowOverride() // 拖选结束：窗口恢复跟随光标
+		case "videostate":
+			// 后端解码状态：error 表示 ffmpeg 无法打开/解码源。此前该事件被丢弃，
+			// 用户看到 videoSrc 已设置但画面一直黑、没有任何反馈。这里回投 videoErr，
+			// 由 GX 在舞台覆盖「播放失败 + 重试」，不再对黑屏无从判断。
+			if ev.Text == "error" {
+				fmt.Println("[play] videostate=error -> 显示播放失败提示")
+				_ = signal.Safe(func() {
+					videoErr("视频解码失败：片源不可达或格式不受支持，请重试或换一个片源")
+				})
+			}
+		case "videotime":
+			// 收到时间更新说明已成功出帧，清掉此前的失败/超时提示（幂等）。
+			if videoErr() != "" {
+				_ = signal.Safe(func() { videoErr("") })
+			}
 		case "click":
 			if nd := findNode(appWin, ev.NodeID); nd != nil {
 				// 点输入框时按 x 定位光标列（字符级），而非恒落末尾。
@@ -1579,7 +1660,9 @@ func Launch(build func() any) {
 	if demoVideo := os.Getenv("GX_DEMO_VIDEO"); demoVideo != "" {
 		go func() {
 			time.Sleep(1200 * time.Millisecond)
+			markPlayStart() // 起播看门狗打点（坏源也能触发失败提示）
 			_ = signal.Safe(func() {
+				videoErr("")
 				videoSrc(demoVideo)
 				playing(true)
 			})
@@ -1676,6 +1759,7 @@ func startVideoProgressLoop(a *app.App, win *rb.Window) {
 			continue
 		}
 		gPlaySec.Store(st.CurrentTime) // 供变速锚定当前进度（避免切倍速跳回开头）
+		checkPlayWatchdog(true, st.Duration)
 		_ = signal.Safe(func() {
 			playTime(st.CurrentTime)
 			playDuration(st.Duration)

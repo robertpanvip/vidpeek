@@ -30,6 +30,9 @@ sig dlState = "idle"
 sig dlErr = ""
 sig videoSrc = ""
 sig videoPath = ""
+// 解码/起播失败提示（后端 videostate=error 或起播看门狗超时）。非空时在舞台覆盖显示错误+重试，
+// 避免 videoSrc 已设置但解码失败时一直黑屏、用户得不到任何反馈。
+sig videoErr = ""
 sig playing = false
 sig rate = 1.0
 // 真实播放进度（由后端解码器实时状态驱动）
@@ -211,11 +214,19 @@ func doCache() {
     })
 }
 
+// retryPlay 从解码失败态恢复：清错误、丢弃旧源，重新走完整起播流程。
+func retryPlay() {
+    videoErr = ""
+    doPlay()
+}
+
 func doPlay() {
     if selectedURL == "" {
         parseMsg = "先解析并选择一个片源"
         return
     }
+    // 重新起播先清掉上一次的失败提示
+    videoErr = ""
     // 首次点播放：立即回投 playing=true 让界面/按钮马上进入播放态，绝不在 UI
     // 线程同步建代理。旧逻辑同步调 StartStreamProxy → WaitWarm(10,12s)，
     // onClick 在 UI 线程同步派发，缓冲慢时最长卡住界面 12 秒，用户看到的就是
@@ -424,12 +435,21 @@ func Stage(props scene.Props) *scene.Instance {
             // audio 与 video 同源：video 原语只解 rawvideo 画面（无音频输出），声音由
             // 独立 audio 节点经 ffmpeg 直出平台音频设备；playing/rate 复用同一 signal
             // 保证音画同步启停/倍速，src 变化后端自动重启解码。
+            // 声音独立节点：video 原语只解码 RGBA 帧不播声音，audio 原语把
+            // 同一路源解码为 s16le PCM 经系统 waveOut 播放（新版 ffmpeg 已移除
+            // wasapi 输出设备）。两者共享 playing/rate/seek，由 bridge 同步控制。
             if videoSrc != "" {
                 <video testid="video" ref={BindVideo} src={videoSrc} playing={playing} autoplay="true" width={fmt.sprint(videoW)} height={fmt.sprint(videoH)} object-fit="contain" bg="#000000"/>
-                // 声音独立节点：video 原语只解码 RGBA 帧不播声音，audio 原语把
-                // 同一路源解码为 s16le PCM 经系统 waveOut 播放（新版 ffmpeg 已移除
-                // wasapi 输出设备）。两者共享 playing/rate/seek，由 bridge 同步控制。
                 <audio ref={BindAudio} src={videoSrc} playing={playing} autoplay="true" loop="true" playback-rate={fmt.sprint(rate)}/>
+                if videoErr != "" {
+                    <div position="absolute" top="0" right="0" bottom="0" left="0" bg="#08080aee" flex-direction="column" align-items="center" justify-content="center" gap="14">
+                        <span color={C_TEXT} font-size="17" weight="bold">播放失败</span>
+                        <span color={C_TEXT2} font-size="12">{fmt.sprint(videoErr)}</span>
+                        <div gx-role="button" cursor="pointer" onClick={retryPlay} bg={C_ACCENT} border-radius="999" padding="10 22">
+                            <span color="#ffffff" font-size="13" weight="bold">重试播放</span>
+                        </div>
+                    </div>
+                }
             }
             if videoSrc == "" {
                 if parsing || (dlState == "running" && selectedLabel != "") {
@@ -600,9 +620,11 @@ func App(props scene.Props) *scene.Instance {
             // 右：片源栏（全屏时隐藏）。高度必须是固定像素（不能 100%）——本布局引擎的 100%
             // 会被内容撑开，box 高 == 内容高导致 overflow:auto 的 max_scroll=0 滚不动。
             // winH 是窗口逻辑高度，减去 header(58)+padding(32) 得可视高度。
-            // 整栏不滚动（overflow:hidden）：滚动交给剧集网格局部容器，只保留一根滚动条。
+            // 整栏用 overflow:clip 裁剪但不画滚动条：后端 scrollable() 把 hidden 也算滚动容器，
+            // 内容超高时 hidden 会在右栏右侧画一根滚动条，与剧集网格那根叠成两根。
+            // clip 只裁剪、不建滚动容器、不画滚动条，滚动交给剧集网格，只留一根。
             if !fullscreen {
-            <div bg={C_PANEL} border-radius={R_PANEL} corner-style={SQUI} padding="16" flex-direction="column" gap="12" width="360" height={fmt.sprint(winH - 90)} overflow="hidden">
+            <div bg={C_PANEL} border-radius={R_PANEL} corner-style={SQUI} padding="16" flex-direction="column" gap="12" width="360" height={fmt.sprint(winH - 90)} overflow="clip">
                 <div flex-direction="column" gap="3">
                     <span color={C_TEXT} font-size="17" weight="bold">片源</span>
                     <span color={C_TEXT2} font-size="11">粘贴网页地址，解析出可播放的视频</span>

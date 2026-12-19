@@ -94,16 +94,20 @@ func browserSniff(pageURL string, opts Options) []Entry {
 	defer w.Destroy()
 
 	hideWindow(w)
-	// WebView2/Chromium 在创建 controller、Resize、导航等时机可能反复把宿主
-	// 窗口 Show(SW_SHOW)。只在创建后隐藏一次会漏掉这些回显——用短周期定时
-	// 再压住前几秒，确保后台解析全程不弹窗打扰用户。
+	// WebView2/Chromium 在创建 controller、Resize、导航、 iframe 切换等时机
+	// 会反复把宿主窗口 Show(SW_SHOW)，且 go-webview2 内部 New 时已 SetFocus。
+	// 旧逻辑只压前 6 秒（60×100ms），慢站点解析超过 6 秒后黑框就冒出来——
+	// 用户看到的「sniff 的 cmd 黑框」正是这个 vidpeek-sniffer 宿主窗口。
+	// 改为持续压住整个 sniff 生命周期（直到 w.Run 返回），间隔 50ms 更快覆盖回显。
 	stopHide := make(chan struct{})
 	go func() {
-		for i := 0; i < 60; i++ {
+		ticker := time.NewTicker(50 * time.Millisecond)
+		defer ticker.Stop()
+		for {
 			select {
 			case <-stopHide:
 				return
-			case <-time.After(100 * time.Millisecond):
+			case <-ticker.C:
 				hideWindow(w)
 			}
 		}

@@ -179,9 +179,9 @@ func TestGlobalCookieReachesStreamProxy(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	proxyURL := StartStreamProxy(srv.URL, 2)
-	if proxyURL == "" {
-		t.Fatal("带全局 Cookie 时 StartStreamProxy 不应失败")
+	proxyURL, proxyErr := StartStreamProxy(srv.URL, 2)
+	if proxyErr != nil || proxyURL == "" {
+		t.Fatalf("带全局 Cookie 时 StartStreamProxy 不应失败: %v", proxyErr)
 	}
 	defer CloseStreamProxy()
 
