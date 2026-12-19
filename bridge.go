@@ -1320,14 +1320,69 @@ func IcoFullscreen() *scene.Instance     { return IcoSVG(svgFullscreenEnter, "15
 func IcoExitFullscreen() *scene.Instance { return IcoSVG(svgFullscreenExit, "15", "#f5f5f7") }
 func IcoAI() *scene.Instance             { return IcoSVG(svgAISparkles, "14", "#f5f5f7") }
 
-// VideoRate 通过 ref 设置倍速（音画同步）。
+// gPlaySec 由 startVideoProgressLoop 每 200ms 写入后端实时播放进度（秒）。
+// 变速需要重建解码进程，重建用 spec.seek 旧值；若不变速前先把当前进度写进
+// seek-to，切倍速就会跳回开头（实测 00:11→00:01）。用这个缓存锚定当前位置。
+var gPlaySec atomic.Value // float64
+
+func currentPlaySec() float64 {
+	if v := gPlaySec.Load(); v != nil {
+		if f, ok := v.(float64); ok {
+			return f
+		}
+	}
+	return 0
+}
+
+// VideoRate 通过 ref 设置倍速（音画同步），同时驱动 video 与 audio 节点。
+// 变速前先用实时进度锚定 seek-to：seek-to 与 playback-rate 在同一帧批量提交
+// 给后端，只触发一次重建，从原位置继续播放，进度不回退。
 func VideoRate(r float64) {
+	cur := currentPlaySec()
 	if vidHandle != nil {
+		if cur > 0 {
+			vidHandle.Seek(cur)
+		}
 		vidHandle.SetPlaybackRate(r)
 	}
 	if audHandle != nil {
+		if cur > 0 {
+			audHandle.Seek(cur)
+		}
 		audHandle.SetPlaybackRate(r)
 	}
+}
+
+// ---- 播放速率：快放 / 慢放 ----
+
+// rateSteps 是倍速档位：前 3 档慢放（0.25/0.5/0.75×），索引 3 为 1×，
+// 其后为快放（1.25/1.5/2/3/4×）。后端 audio 的 atempo 会自动串接滤镜
+// 覆盖 0.25~4×，video 按墙钟节拍节流呈现，故两端都支持全档位。
+var rateSteps = []float64{0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 3.0, 4.0}
+
+// rateStepIdx 当前档位下标，初始 1×（对应 rateSteps[3]）。
+var rateStepIdx = 3
+
+// VideoRateStep 按 delta 档位切换倍速并返回新值；越界钳制在两端。
+// GX 侧只需把返回值写回 rate signal 即可同步显示，避免 GX 重复实现档位逻辑。
+func VideoRateStep(delta int) float64 {
+	rateStepIdx += delta
+	if rateStepIdx < 0 {
+		rateStepIdx = 0
+	}
+	if rateStepIdx >= len(rateSteps) {
+		rateStepIdx = len(rateSteps) - 1
+	}
+	r := rateSteps[rateStepIdx]
+	VideoRate(r)
+	return r
+}
+
+// VideoRateReset 回到 1× 并返回 1.0。
+func VideoRateReset() float64 {
+	rateStepIdx = 3
+	VideoRate(1.0)
+	return 1.0
 }
 
 // Btn 构造预制按钮。variant: primary/secondary/ghost/danger。
@@ -1532,6 +1587,55 @@ func Launch(build func() any) {
 			VideoPlay()
 		}()
 	}
+	// 演示自动 seek：GX_SEEK_DEMO 指定时，起播后按逗号分隔的秒数序列自动跳转。
+	// 用于真实窗口录屏展示"拖动进度条"效果（无 WM 沙箱下 xdotool 点击会被录屏进程抢占）。
+	if seekSpec := os.Getenv("GX_SEEK_DEMO"); seekSpec != "" {
+		go func() {
+			time.Sleep(4000 * time.Millisecond) // 等起播+首帧
+			for _, s := range strings.Split(seekSpec, ",") {
+				sec, err := strconv.ParseFloat(strings.TrimSpace(s), 64)
+				if err != nil || sec < 0 {
+					continue
+				}
+				fmt.Printf("[seek-demo] -> %.1fs\n", sec)
+				VideoSeek(sec) // 视频+音频同时重建解码，保持同步
+				_ = signal.Safe(func() { playTime(sec) })
+				time.Sleep(6000 * time.Millisecond)
+			}
+		}()
+	}
+	// 演示自动变速：GX_RATE_DEMO 指定倍速序列（如 "2,0.5,1"），起播后按序切换，
+	// 用于真实窗口录屏验证快放/慢放。走与按钮完全相同的 VideoRateStep 档位路径。
+	if rateSpec := os.Getenv("GX_RATE_STEPS"); rateSpec != "" {
+		go func() {
+			time.Sleep(4000 * time.Millisecond) // 等起播+首帧
+			// 先回到 1× 作为基准，再按序列步进（delta = 目标档位 - 当前档位）。
+			nearest := func(target float64) int {
+				best, bi := 1e9, 3
+				for i, s := range rateSteps {
+					d := s - target
+					if d < 0 {
+						d = -d
+					}
+					if d < best {
+						best, bi = d, i
+					}
+				}
+				return bi
+			}
+			for _, s := range strings.Split(rateSpec, ",") {
+				r, err := strconv.ParseFloat(strings.TrimSpace(s), 64)
+				if err != nil || r <= 0 {
+					continue
+				}
+				delta := nearest(r) - rateStepIdx
+				got := VideoRateStep(delta)
+				fmt.Printf("[rate-demo] target=%.2f -> %.2f×\n", r, got)
+				_ = signal.Safe(func() { rate(got) })
+				time.Sleep(7000 * time.Millisecond)
+			}
+		}()
+	}
 	// 录制演示模式：注入完整「已解析 + 播放中 + 剧集列表」状态，
 	// 供录屏展示播放网站视频与切集交互（GX_RECORD_DEMO + 样片路径）。
 	if RecordDemoMode() {
@@ -1567,14 +1671,15 @@ func startVideoProgressLoop(a *app.App, win *rb.Window) {
 				})
 				continue
 			}
-			st, ok := win.VideoState(id)
-			if !ok {
-				continue
-			}
-			_ = signal.Safe(func() {
-				playTime(st.CurrentTime)
-				playDuration(st.Duration)
-			})
+		st, ok := win.VideoState(id)
+		if !ok {
+			continue
+		}
+		gPlaySec.Store(st.CurrentTime) // 供变速锚定当前进度（避免切倍速跳回开头）
+		_ = signal.Safe(func() {
+			playTime(st.CurrentTime)
+			playDuration(st.Duration)
+		})
 		}
 	}()
 }

@@ -250,9 +250,18 @@ func doReplay() {
     VideoReplay()
 }
 
-func cycleRate() {
-    if rate >= 2.0 { rate = 1.0 } else { rate = rate + 0.5 }
-    VideoRate(rate)
+// 倍速控制：慢放 / 快放。档位在 bridge 统一管理（0.25~4×），
+// GX 侧只把返回的倍速回投到 signal，保证显示与实际解码速率一致。
+func rateDown() {
+    rate = VideoRateStep(-1)
+}
+
+func rateUp() {
+    rate = VideoRateStep(1)
+}
+
+func rateReset() {
+    rate = VideoRateReset()
 }
 
 // seekAt 进度条点击：按点击 x 在进度条盒子里的比例跳转到对应时间点。
@@ -478,8 +487,18 @@ func Stage(props scene.Props) *scene.Instance {
                         </div>
                     </div>
                 }
-                <div gx-role="button" cursor="pointer" onClick={cycleRate} bg="#ffffff14" border-radius="999" padding="4 9">
-                    <span color={C_TEXT} font-size="11" weight="bold">{fmt.sprint(rate, "×")}</span>
+                // 倍速控制：− 慢放 / 中间显示当前倍速（点击回 1×）/ + 快放。
+                // 档位含 0.25/0.5/0.75/1/1.25/1.5/2/3/4×，video 与 audio 同步变速。
+                <div flex-direction="row" align-items="center" gap="2" bg="#ffffff14" border-radius="999" padding="2">
+                    <div gx-role="button" cursor="pointer" testid="ratedown" onClick={rateDown} width="22" height="22" flex-shrink="0" border-radius="999" flex-direction="column" align-items="center" justify-content="center" title="慢放">
+                        <span color={C_TEXT2} font-size="14" weight="bold">−</span>
+                    </div>
+                    <div gx-role="button" cursor="pointer" testid="ratereset" onClick={rateReset} padding="0 3" flex-direction="column" align-items="center" justify-content="center" title="恢复 1×">
+                        <span color={C_ACCENT} font-size="11" weight="bold">{fmt.sprint(rate, "×")}</span>
+                    </div>
+                    <div gx-role="button" cursor="pointer" testid="rateup" onClick={rateUp} width="22" height="22" flex-shrink="0" border-radius="999" flex-direction="column" align-items="center" justify-content="center" title="快放">
+                        <span color={C_TEXT2} font-size="14" weight="bold">+</span>
+                    </div>
                 </div>
                 // AI 超分按钮：文案/颜色随 aiState 内联响应；running/installing 显示进度，点击可取消；
                 // needinstall 时高亮引导一键安装。signal 必须内联，不能 let 成静态快照。
