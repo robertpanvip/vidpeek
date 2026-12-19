@@ -514,12 +514,18 @@ func FmtTime(sec float64) string {
 }
 
 // DemoEpisodes 离屏截图用的示例剧集（展示上一集/下一集与剧集网格）。
+// GX_DEMO_EPISODES 指定大于 0 时生成 N 集，用于真实窗口滚动验证（默认仍为 10 集）。
 func DemoEpisodes() []sniffer.Episode {
-	titles := []string{"第1集", "第2集", "第3集", "第4集", "第5集", "第6集", "第7集", "第8集", "第9集", "第10集"}
-	out := make([]sniffer.Episode, len(titles))
-	for i, t := range titles {
+	n := 10
+	if v := os.Getenv("GX_DEMO_EPISODES"); v != "" {
+		if k, err := strconv.Atoi(v); err == nil && k > 0 {
+			n = k
+		}
+	}
+	out := make([]sniffer.Episode, n)
+	for i := 0; i < n; i++ {
 		out[i] = sniffer.Episode{
-			Title: t, URL: fmt.Sprintf("https://site.test/play/%d.html", i+1),
+			Title: fmt.Sprintf("第%d集", i+1), URL: fmt.Sprintf("https://site.test/play/%d.html", i+1),
 			Index: i + 1, IsDirect: false,
 		}
 	}

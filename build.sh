@@ -42,7 +42,11 @@ else
   OUT=vidpeek
   LDFLAGS="-s -w"
 fi
-go build -ldflags="$LDFLAGS" -o "$OUT" .
+# -a 强制重新编译所有依赖包：cgo 链接的 Rust 静态库（libgxbackend_rust.a）内容
+# 变化时，Go 构建缓存只按 #cgo LDFLAGS 字符串判断依赖，不感知 .a 文件内容变化，
+# 会继续复用旧链接产物——表现为"后端明明修了、exe 却还是老行为"。实测踩坑：滚动
+# 修复重编静态库后 build.sh 未加 -a，用户下载的 release 仍是旧逻辑。故此处强制全量。
+go build -a -ldflags="$LDFLAGS" -o "$OUT" .
 
 # Windows GUI 子系统：cgo 走外部链接，Go 链接器对 PE 只在内链时设置 Subsystem
 # （pe.go），hostlink 不给 gcc 传 --subsystem，-extldflags=-mwindows 也会被忽略
