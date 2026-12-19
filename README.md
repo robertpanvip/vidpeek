@@ -135,6 +135,8 @@ rawvideo 输出、http/https 网络协议）。`scripts/build_ffmpeg.sh` 首次�
 
 已完成的增强：
 
+0. **流畅滚动**：渲染后端对滚动帧做 emit 缓存复用——滚动只平移图元、不重建整棵子树，
+   131 集剧集列表滚动从每帧 1.01ms 降到 0.559ms（缓存命中率 0%→99%），不再一卡一卡。
 1. **站点登录态**：全局请求头注册表贯通 sniffer 抓取、多线程下载、多段缓冲播放与 HLS/DASH 分片下载。
    - **自动同步 Chrome Cookie**（推荐）：粘贴网页地址点「解析」时，自动从本机 Chrome/Edge/Chromium
      读取该站点 Cookie 并注入（只读本地 SQLite，不联网不上传）。也可点片源栏的「同步 Cookie」按钮手动刷新。
