@@ -38,6 +38,8 @@ sig playDuration = 0.0
 // 剧集导航
 sig episodes = []sniffer.Episode{}
 sig currentEp = 0
+// 剧集网格页码（分页渲染：581 集全量参与每帧重建会把渲染循环压到 2Hz，播放卡顿）
+sig epPage = 0
 sig epTitle = ""
 // 页面剧名（电视剧/视频名称），异步抓页面 <title> 得到
 sig mediaTitle = ""
@@ -94,6 +96,7 @@ func doParse() {
     }
     // 新页面：同步清空旧结果，再并行解析视频源与剧集列表（避免异步完成顺序导致剧集被误清）。
     episodes = []sniffer.Episode{}
+    epPage = 0
     epTitle = ""
     mediaTitle = ""
     currentEp = 0
@@ -138,11 +141,16 @@ func pick(e sniffer.Entry) {
 // selectEp 选中某一集（剧集导航）。
 func selectEp(idx int) {
     if idx < 0 || idx >= len(episodes) { return }
+    // 切集后网格翻到该集所在页（分页渲染）。
+    epPage = idx / 40
     SelectEpisodeAsync(episodes[idx], idx)
 }
 
 func prevEp() { selectEp(currentEp - 1) }
 func nextEp() { selectEp(currentEp + 1) }
+
+// setEpPage 翻页（钳制到合法范围；分页渲染见剧集网格注释）。
+func setEpPage(p int) { epPage = EpClampedPage(p, len(episodes)) }
 
 // applyFetch 统一处理下载/HLS 回投的进度快照。dest 在完成时装载到本地播放。
 func applyFetch(p FetchProgress, dest string) {
@@ -634,13 +642,27 @@ func App(props scene.Props) *scene.Instance {
                             <SectionLabel text="剧集"/>
                             <span color={C_ACCENT} font-size="11" weight="bold">{fmt.sprint(currentEp + 1, " / ", len(episodes))}</span>
                         </div>
+                        // 分页导航：集数多于 40 时翻页。全量渲染 581 格会让每帧布局+文本
+                        // 整形成本暴涨（单帧 100ms+），播放期间时间事件逼帧导致渲染循环
+                        // 掉到 2Hz——这是"边播边卡"的主因之一，故只渲染当前页 40 格。
+                        if EpPageCount(len(episodes)) > 1 {
+                            <div flex-direction="row" align-items="center" gap="8" width="100%">
+                                <div gx-role="button" onClick={() => setEpPage(epPage - 1)} bg={PickStr(epPage > 0, C_SURFACE_2, "#00000000")} border-radius="999" padding="4 10">
+                                    <span color={PickStr(epPage > 0, C_TEXT, C_TEXT3)} font-size="11" weight="bold">上一页</span>
+                                </div>
+                                <span color={C_TEXT3} font-size="11">{fmt.sprint(EpClampedPage(epPage, len(episodes)) + 1, " / ", EpPageCount(len(episodes)), " 页")}</span>
+                                <div gx-role="button" onClick={() => setEpPage(epPage + 1)} bg={PickStr(epPage < EpPageCount(len(episodes)) - 1, C_SURFACE_2, "#00000000")} border-radius="999" padding="4 10">
+                                    <span color={PickStr(epPage < EpPageCount(len(episodes)) - 1, C_TEXT, C_TEXT3)} font-size="11" weight="bold">下一页</span>
+                                </div>
+                            </div>
+                        }
                         // 集数网格不再单独 overflow：嵌套两个 overflow:auto 会画出两根
                         // 滚动条（右栏一根 + 网格一根）。统一交给右栏整体滚动，只保留一根。
                         // 右栏已是固定像素高度 + overflow:auto，内容超高时整体可滚。
                         <div flex-direction="row" flex-wrap="wrap" gap="6" width="100%">
-                            <For each={EpisodeIndices(len(episodes))} key={(i int) => i}>{(i int) => <div width="18%"><EpisodeChip idx={i}/></div>}</For>
+                            <For each={EpPageIndices(len(episodes), epPage)} key={(i int) => i}>{(i int) => <div width="18%"><EpisodeChip idx={i}/></div>}</For>
                         </div>
-                        <span color={C_TEXT3} font-size="10">点集数切换 · 舞台底部也可上一集/下一集（集数多时在右栏内滚动）</span>
+                        <span color={C_TEXT3} font-size="10">点集数切换 · 舞台底部也可上一集/下一集（集数多时翻页查找）</span>
                     </div>
                 }
 

@@ -251,6 +251,56 @@ func EpisodeIndices(n int) []int {
 	return out
 }
 
+// ---- 剧集网格分页 ----
+// 581 集全量渲染时，每次 Go 推帧（播放中 videotime/audiotime 事件每 250ms 一个）
+// 都触发 Rust 全量布局+文本整形，单帧 100ms+（首帧 2.6s），渲染循环被压到 2Hz，
+// 表现为播放卡顿。分页每页只渲染 40 格，把重建成本压回 ~5ms。
+
+// epPerPage 每页剧集格子数（18% 宽 × 5 列/行 × 8 行）。
+const epPerPage = 40
+
+// EpPageCount 总页数（至少 1）。
+func EpPageCount(n int) int {
+	if n <= 0 {
+		return 1
+	}
+	return (n + epPerPage - 1) / epPerPage
+}
+
+// EpClampedPage 把页码钳制到合法范围（episodes 变化/切源后旧页码越界时兜底）。
+func EpClampedPage(page, n int) int {
+	maxPage := EpPageCount(n) - 1
+	if page > maxPage {
+		page = maxPage
+	}
+	if page < 0 {
+		page = 0
+	}
+	return page
+}
+
+// EpPageStart 返回某页第一集的绝对集索引（带钳制）。
+func EpPageStart(page, n int) int {
+	return EpClampedPage(page, n) * epPerPage
+}
+
+// EpPageIndices 返回某页的绝对集索引切片（分页渲染用）。
+func EpPageIndices(n, page int) []int {
+	if n <= 0 {
+		return nil
+	}
+	start := EpPageStart(page, n)
+	end := start + epPerPage
+	if end > n {
+		end = n
+	}
+	out := make([]int, 0, end-start)
+	for i := start; i < end; i++ {
+		out = append(out, i)
+	}
+	return out
+}
+
 // FetchEpisodes 暴露剧集解析给同 package 的测试/GX 调用。
 func FetchEpisodes(raw string) ([]sniffer.Episode, error) {
 	return sniffer.FetchEpisodes(raw, sniffer.Options{Timeout: 12 * time.Second})
@@ -1024,7 +1074,10 @@ func StartStreamProxy(raw string, threads int) string {
 	// 表现为"一卡一卡 + 音画不同步"。攒够水位再起播把卡顿挡在播放之前。
 	// 本函数在 StartEpisodePlayback 的 goroutine 中调用，可安全等待；
 	// 上限 12s，慢源仍能在超时后带已下部分起播，不会无限卡住。
-	buf.WaitWarm(4, 12*time.Second)
+	// 水位 4 块（≈2.25MB）实测起播后前 10s 仍会连续欠载冻结（8 线程下载
+	// 铺开前消耗大于供给），加深到 10 块（≈8.25MB）给追赶留出余量；
+	// 慢源由 12s 超时兜底，不会显著拖慢起播。
+	buf.WaitWarm(10, 12*time.Second)
 	px, err := NewStreamProxy(buf)
 	if err != nil {
 		buf.Close()
@@ -1580,6 +1633,25 @@ func startWindowSizeLoop(win *rb.Window) {
 // testid 的盒子，以及控制条区域（左下角）的盒子打印到 stdout，一次性退出。
 // 用于排查「按钮不是正圆」「控件被压扁」这类渲染形状问题——比截图像素分析准。
 func startBoxDump(appInst *app.App, win *rb.Window) {
+	// GX_PERF_DUMP=1：播放期间周期导出渲染线程帧成本（GX_INSPECT=1 采集）。
+	// cpu_ms=每帧布局+GpuFrame 构建+文本整形耗时；interval=帧间隔（1000/interval≈FPS）。
+	if os.Getenv("GX_PERF_DUMP") != "" {
+		go func() {
+			time.Sleep(6 * time.Second)
+			for i := 0; i < 40; i++ {
+				if win == nil {
+					return
+				}
+				raw := win.DebugPerf(30)
+				if raw == "" {
+					time.Sleep(3 * time.Second)
+					continue
+				}
+				fmt.Printf("PERF#%d %s\n", i, raw)
+				time.Sleep(3 * time.Second)
+			}
+		}()
+	}
 	if os.Getenv("GX_DUMP_BOXES") == "" {
 		return
 	}
