@@ -293,7 +293,7 @@ func SourceRow(props scene.Props) *scene.Instance {
     let fmtC = PickStr(e.format == "m3u8" || e.format == "mpd", C_ORANGE, C_ACCENT)
     let fmtUpper = strings.toUpper(e.format)
     let dot = PickStr(chosen, C_ACCENT, C_TEXT3)
-    return <div gx-role="button" onClick={() => pick(e)} bg={bg} border={edge} border-width="1" border-radius={R_CARD} corner-style={SQUI} padding="10" flex-direction="row" align-items="center" gap="10" width="100%">
+    return <div gx-role="button" onClick={() => pick(e)} testid="sourcerow" bg={bg} border={edge} border-width="1" border-radius={R_CARD} corner-style={SQUI} padding="10" flex-direction="row" align-items="center" gap="10" width="100%">
         <span bg={fmtC} color="#0b0b0d" font-size="10" weight="bold" padding="3" border-radius="5" corner-style={SQUI} min-width="34" text-align="center">{fmtUpper}</span>
         <div flex-direction="column" gap="3" width="100%">
             <div flex-direction="row" align-items="center" gap="6" width="100%">
@@ -584,7 +584,7 @@ func App(props scene.Props) *scene.Instance {
 
                 {UrlInput()}
                 <div flex-direction="row" align-items="center" gap="10" width="100%">
-                    <div gx-role="button" onClick={doParse} bg={C_ACCENT} width="92" height="34" border-radius="999" flex-direction="row" align-items="center" justify-content="center" gap="6">
+                    <div gx-role="button" onClick={doParse} testid="parsebtn" bg={C_ACCENT} width="92" height="34" border-radius="999" flex-direction="row" align-items="center" justify-content="center" gap="6">
                         {Ico("link", "14", "#ffffff")}
                         <span color="#ffffff" font-size="12" weight="bold">解析</span>
                     </div>

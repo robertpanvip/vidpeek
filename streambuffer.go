@@ -18,6 +18,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -569,7 +570,12 @@ func (b *RangeBuffer) ReadAt(p []byte, off int64) (int, error) {
 	if off >= b.total {
 		return 0, io.EOF
 	}
-	first := int(off / b.chunkSize)
+	// 块下标不能按 off/chunkSize 整除推算：启用 WithHeadChunkSize 时头部块
+	// 大小与 chunkSize 不同（如 128KB 头块 + 1MB 常规块），整除会错位——
+	// 读偏移恰好落在头块边界（如 128K）时算出错误的 first/last，拷贝区间
+	// 为空 → ReadAt 返回 n=0，代理按"无数据"断流，ffmpeg 在头块末尾 EOF，
+	// 表现为"状态在播放但画面全黑"。改为按块边界二分定位，对任意块计划成立。
+	first := b.chunkIndexFor(off)
 	if first >= len(b.chunks) {
 		return 0, io.EOF
 	}
@@ -577,7 +583,7 @@ func (b *RangeBuffer) ReadAt(p []byte, off int64) (int, error) {
 	if lastOff >= b.total {
 		lastOff = b.total - 1
 	}
-	last := int(lastOff / b.chunkSize)
+	last := b.chunkIndexFor(lastOff)
 
 	// 播放指针前移：更新游标、把当前要读的块标为紧急（绝对优先），
 	// 再从播放位置向前补预取窗口。
@@ -651,6 +657,14 @@ func (b *RangeBuffer) readAtSeq(p []byte, off int64) (int, error) {
 	}
 	copy(p[:avail], b.seqBuf.Bytes()[off:off+avail])
 	return int(avail), nil
+}
+
+// chunkIndexFor 返回包含偏移 off 的块下标（块按 start 升序连续排列）。
+// 头块（WithHeadChunkSize）大小与常规块不同，不能用 off/chunkSize 整除定位。
+func (b *RangeBuffer) chunkIndexFor(off int64) int {
+	return sort.Search(len(b.chunks), func(i int) bool {
+		return b.chunks[i].end >= off
+	})
 }
 
 func (b *RangeBuffer) Size() int64 {

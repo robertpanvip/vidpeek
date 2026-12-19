@@ -375,3 +375,62 @@ func TestPlanChunksWithHead(t *testing.T) {
 		}
 	}
 }
+
+func TestRangeBufferHeadChunkIndexAlignment(t *testing.T) {
+	// 回归：ReadAt 用 off/chunkSize 整除定位块下标，而 WithHeadChunkSize 的
+	// 头块（128KB）与常规块（1MB）大小不同——读偏移落在头块边界时算出错误
+	// 的 first/last，拷贝区间为空，ReadAt 返回 n=0 且 err=nil。代理把这当成
+	// 无数据直接断流，ffmpeg 在头块末尾 EOF：状态 playing 但画面全黑
+	// （omofuna 精品线路「播放没画面」的根因）。正确行为是按块边界二分定位。
+	data := testData(3 << 20) // 3MB：2 头块(128KB) + 2 常规块(1MB) + 余量
+	srv := newRangeServer(t, data, true)
+	defer srv.Close()
+
+	rb, err := NewRangeBuffer(srv.URL, 4,
+		WithChunkSize(1<<20), WithLookahead(16),
+		WithHeadChunkSize(128<<10, 2))
+	if err != nil {
+		t.Fatalf("NewRangeBuffer: %v", err)
+	}
+	defer rb.Close()
+
+	// 1) 头块边界处读（旧实现在 128K 处返回 n=0 → 代理断流）。
+	buf := make([]byte, 200<<10)
+	n, err := rb.ReadAt(buf, 128<<10)
+	if err != nil && err != io.EOF {
+		t.Fatalf("ReadAt@128K: %v", err)
+	}
+	if n != len(buf) {
+		t.Fatalf("ReadAt@128K 读到 %d 字节, want %d（头块下标错位）", n, len(buf))
+	}
+	if !bytes.Equal(buf, data[128<<10:128<<10+len(buf)]) {
+		t.Fatal("ReadAt@128K 数据不一致")
+	}
+
+	// 2) 顺序读完整文件（模拟 ffmpeg 从头播，等价于用户看到的黑屏路径）。
+	pos := 0
+	small := make([]byte, 64<<10)
+	for pos < len(data) {
+		n, err := rb.ReadAt(small, int64(pos))
+		if err != nil && err != io.EOF {
+			t.Fatalf("顺序 ReadAt@%d: %v", pos, err)
+		}
+		if n == 0 {
+			t.Fatalf("顺序 ReadAt@%d 返回 0 字节（断流点）", pos)
+		}
+		if !bytes.Equal(small[:n], data[pos:pos+n]) {
+			t.Fatalf("顺序读 @%d 数据不一致", pos)
+		}
+		pos += n
+	}
+
+	// 3) 从常规块中段 seek 读取（模拟拖进度条）。
+	off := 1500 << 10
+	n, err = rb.ReadAt(small, int64(off))
+	if err != nil && err != io.EOF {
+		t.Fatalf("seek ReadAt@%d: %v", off, err)
+	}
+	if n != len(small) || !bytes.Equal(small, data[off:off+len(small)]) {
+		t.Fatalf("seek@%d 数据不一致 n=%d", off, n)
+	}
+}
