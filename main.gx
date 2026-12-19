@@ -410,7 +410,7 @@ func Stage(props scene.Props) *scene.Instance {
             // 独立 audio 节点经 ffmpeg 直出平台音频设备；playing/rate 复用同一 signal
             // 保证音画同步启停/倍速，src 变化后端自动重启解码。
             if videoSrc != "" {
-                <video ref={BindVideo} src={videoSrc} playing={playing} autoplay="true" width={fmt.sprint(videoW)} height={fmt.sprint(videoH)} object-fit="contain" bg="#000000"/>
+                <video testid="video" ref={BindVideo} src={videoSrc} playing={playing} autoplay="true" width={fmt.sprint(videoW)} height={fmt.sprint(videoH)} object-fit="contain" bg="#000000"/>
                 // 声音独立节点：video 原语只解码 RGBA 帧不播声音，audio 原语把
                 // 同一路源解码为 s16le PCM 经系统 waveOut 播放（新版 ffmpeg 已移除
                 // wasapi 输出设备）。两者共享 playing/rate/seek，由 bridge 同步控制。
@@ -421,7 +421,7 @@ func Stage(props scene.Props) *scene.Instance {
                     <LoadingOrb title={PickStr(parsing, "正在解析片源…", "正在准备播放…")} sub={PickStr(parsing, PickStr(parseBy == "", parseMsg, parseBy + " · " + parseMsg), PickStr(dlBytes == "", "多线程快取中", dlSpeed + " · " + dlBytes))}/>
                 }
                 if !(parsing || (dlState == "running" && selectedLabel != "")) {
-                    <div gx-role="button" onClick={togglePlay} bg="#ffffff0f" border={C_GLASS_EDGE} border-width="1" width="76" height="76" border-radius="999" flex-direction="column" align-items="center" justify-content="center" box-shadow="0 10px 34px 2px rgba(0,0,0,0.4)">
+                    <div gx-role="button" onClick={togglePlay} bg="#ffffff0f" border={C_GLASS_EDGE} border-width="1" width="76" height="76" flex-shrink="0" border-radius="999" flex-direction="column" align-items="center" justify-content="center" box-shadow="0 10px 34px 2px rgba(0,0,0,0.4)">
                         {Ico("play", "32", C_TEXT)}
                     </div>
                     <span color={C_TEXT} font-size="18" weight="bold">选一个片源，开始观看</span>
@@ -453,7 +453,7 @@ func Stage(props scene.Props) *scene.Instance {
                 <div bg={C_ACCENT} height="6" border-radius="999" width={fmt.sprint(PlayPercent(playTime, playDuration, dlPercent), "%")}/>
             </div>
             <div flex-direction="row" align-items="center" gap="12" width="100%">
-                <div gx-role="button" onClick={togglePlay} bg="#ffffff14" border={C_GLASS_EDGE} border-width="1" width="34" height="34" border-radius="999" flex-direction="column" align-items="center" justify-content="center">
+                <div gx-role="button" testid="playbtn" onClick={togglePlay} bg="#ffffff14" border={C_GLASS_EDGE} border-width="1" width="34" height="34" flex-shrink="0" border-radius="999" flex-direction="column" align-items="center" justify-content="center">
                     if playing {
                         {IcoPause()}
                     }
@@ -487,7 +487,7 @@ func Stage(props scene.Props) *scene.Instance {
                 <div width="100%" flex-direction="row" align-items="center" justify-content="flex-end" gap="10">
                     <span color={C_TEXT2} font-size="11">{fmt.sprint(threads, " 线程")}</span>
                     {Ico("waveform", "16", C_TEXT2)}
-                    <div gx-role="button" onClick={toggleFullscreen} bg="#ffffff14" border={C_GLASS_EDGE} border-width="1" width="34" height="34" border-radius="999" flex-direction="column" align-items="center" justify-content="center" title={PickStr(fullscreen, "退出全屏", "全屏")}>
+                    <div gx-role="button" onClick={toggleFullscreen} bg="#ffffff14" border={C_GLASS_EDGE} border-width="1" width="34" height="34" flex-shrink="0" border-radius="999" flex-direction="column" align-items="center" justify-content="center" title={PickStr(fullscreen, "退出全屏", "全屏")}>
                         if fullscreen {
                             {IcoExitFullscreen()}
                         }
@@ -529,7 +529,8 @@ func App(props scene.Props) *scene.Instance {
     let parseText = PickStr(parseErr != "", parseErr, PickStr(parseBy == "", parseMsg, parseBy + " · " + parseMsg))
 
     return <div bg={C_BG} color={C_TEXT} font-size="13" width="100%" height="100%" flex-direction="column">
-        // 工具栏
+        // 工具栏（全屏时隐藏，播放器铺满整个窗口）
+        if !fullscreen {
         <div height="58" padding="0 20" flex-direction="row" align-items="center" justify-content="space-between" bg="#101012" border-bottom={C_LINE} border-bottom-width="1">
             <div flex-direction="row" align-items="center" gap="11">
                 <div bg="linear-gradient(135deg, #0a84ff 0%, #0060df 100%)" width="34" height="34" border-radius="10" corner-style={SQUI} flex-direction="column" align-items="center" justify-content="center" box-shadow="0 6px 16px 1px rgba(10,132,255,0.35)">
@@ -545,12 +546,14 @@ func App(props scene.Props) *scene.Instance {
                 <span color={C_TEXT2} font-size="11">本地解码 · 流畅播放</span>
             </div>
         </div>
+        }
 
-        // 主体
-        <div flex-direction="row" gap="16" padding="16" width="100%" height="100%">
+        // 主体（全屏时 padding 归零：画面真正铺满屏幕）
+        <div flex-direction="row" gap="16" padding={PickStr(fullscreen, "0", "16")} width="100%" height="100%">
             // 左：影院舞台（主角）
             <div flex-direction="column" gap="12" width="100%" height="100%">
                 <Stage/>
+                if !fullscreen {
                 <div flex-direction="row" align-items="center" justify-content="space-between" width="100%">
                     <div flex-direction="row" align-items="center" gap="8">
                         {Ico("bolt", "14", C_ACCENT)}
@@ -566,11 +569,13 @@ func App(props scene.Props) *scene.Instance {
                         <MiniStatus kind={PickStr(dlState == "error", "error", PickStr(dlState == "done", "ok", "idle"))} msg={PickStr(dlState == "error", dlErr, PickStr(dlState == "done", "本地就绪", "等待片源"))}/>
                     }
                 </div>
+                }
             </div>
 
-            // 右：片源栏。高度必须是固定像素（不能 100%）——本布局引擎的 100%
+            // 右：片源栏（全屏时隐藏）。高度必须是固定像素（不能 100%）——本布局引擎的 100%
             // 会被内容撑开，box 高 == 内容高导致 overflow:auto 的 max_scroll=0 滚不动。
             // winH 是窗口逻辑高度，减去 header(58)+padding(32) 得可视高度。
+            if !fullscreen {
             <div bg={C_PANEL} border-radius={R_PANEL} corner-style={SQUI} padding="16" flex-direction="column" gap="12" width="360" height={fmt.sprint(winH - 90)} overflow="auto">
                 <div flex-direction="column" gap="3">
                     <span color={C_TEXT} font-size="17" weight="bold">片源</span>
@@ -661,6 +666,7 @@ func App(props scene.Props) *scene.Instance {
                     </div>
                 </div>
             </div>
+            }
         </div>
     </div>
 }

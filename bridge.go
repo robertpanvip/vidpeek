@@ -1462,6 +1462,10 @@ func Launch(build func() any) {
 	// 必须是显式像素——Rust 解码层把 100% 解析成 0×0 会黑屏）。
 	startWindowSizeLoop(win)
 
+	// 布局盒 dump（调试）：GX_DUMP_BOXES=1 时启动 6 秒后打印所有带 testid 的
+	// 布局盒及控制条区域盒子的精确 x/y/w/h，用于排查按钮形状/位置类问题。
+	startBoxDump(appWin, win)
+
 	// 演示等待动画：GX_DEMO_WAIT 指定时进入持续「解析中」状态（真实窗口录屏验证动效用）。
 	if os.Getenv("GX_DEMO_WAIT") != "" {
 		go func() {
@@ -1541,6 +1545,7 @@ func startWindowSizeLoop(win *rb.Window) {
 		ticker := time.NewTicker(300 * time.Millisecond)
 		defer ticker.Stop()
 		lastW, lastH := win.DebugWindowSize()
+		lastFS := fullscreenState
 		vw, vh := StageVideoSize(lastW, lastH)
 		_ = signal.Safe(func() {
 			winW(lastW)
@@ -1553,10 +1558,12 @@ func startWindowSizeLoop(win *rb.Window) {
 				continue
 			}
 			w, h := win.DebugWindowSize()
-			if w == lastW && h == lastH {
+			fs := fullscreenState
+			// 全屏切换即使窗口逻辑尺寸恰好不变，也要重算视频尺寸（chrome 归零）。
+			if w == lastW && h == lastH && fs == lastFS {
 				continue
 			}
-			lastW, lastH = w, h
+			lastW, lastH, lastFS = w, h, fs
 			vw, vh := StageVideoSize(w, h)
 			nw, nh, nvw, nvh := w, h, vw, vh
 			_ = signal.Safe(func() {
@@ -1569,7 +1576,48 @@ func startWindowSizeLoop(win *rb.Window) {
 	}()
 }
 
-// findVideoNodeID 在场景树中查找 kind=video 的节点 ID。
+// startBoxDump 布局盒调试 dump：GX_DUMP_BOXES=1 时，启动 6 秒后把所有带
+// testid 的盒子，以及控制条区域（左下角）的盒子打印到 stdout，一次性退出。
+// 用于排查「按钮不是正圆」「控件被压扁」这类渲染形状问题——比截图像素分析准。
+func startBoxDump(appInst *app.App, win *rb.Window) {
+	if os.Getenv("GX_DUMP_BOXES") == "" {
+		return
+	}
+	go func() {
+		time.Sleep(4 * time.Second)
+		for i := 0; i < 8; i++ {
+			if win == nil {
+				return
+			}
+			wsz, hsz := win.DebugWindowSize()
+			fmt.Printf("==== BOX DUMP #%d win=%dx%d ====\n", i, wsz, hsz)
+			// video 节点 + 解码器状态：判断全屏重建后解码是否存活。
+			if appInst != nil && appInst.Instance() != nil {
+				id := findVideoNodeID(appInst.Instance().Root())
+				if id == scene.NoNode {
+					fmt.Println("  video node: NOT FOUND in tree")
+				} else if st, ok := win.VideoState(id); ok {
+					fmt.Printf("  video node id=%d state: t=%.2f dur=%.2f\n",
+						id, st.CurrentTime, st.Duration)
+				} else {
+					fmt.Printf("  video node id=%d state: NOT AVAILABLE\n", id)
+				}
+			}
+			for _, b := range win.DebugAllBoxes() {
+				tid, _ := b["testid"].(string)
+				if tid == "" {
+					continue
+				}
+				x, _ := b["x"].(float64)
+				y, _ := b["y"].(float64)
+				w, _ := b["w"].(float64)
+				h, _ := b["h"].(float64)
+				fmt.Printf("  testid=%-12s x=%-7.1f y=%-7.1f w=%-6.1f h=%-6.1f\n", tid, x, y, w, h)
+			}
+			time.Sleep(3 * time.Second)
+		}
+	}()
+}
 func findVideoNodeID(n *scene.Node) scene.NodeID {
 	if n == nil {
 		return scene.NoNode

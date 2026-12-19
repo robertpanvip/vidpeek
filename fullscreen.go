@@ -81,9 +81,18 @@ const (
 
 // StageVideoSize 由窗口逻辑尺寸算出 <video> 应使用的 16:9 像素尺寸，
 // 使其在任何窗口/全屏尺寸下都居中铺满舞台且不溢出。bridge 轮询窗口尺寸后回投 GX。
+// 全屏时工具栏/右栏/状态行全部隐藏、body padding 归零，chrome 同步归零——
+// 否则视频仍按窗口态扣 408px 宽，全屏画面右侧留黑边（用户看到的"全屏不满屏"）。
 func StageVideoSize(winW, winH int) (int, int) {
-	stageW := float64(winW - stageChromeW)
-	stageH := float64(winH - stageChromeH)
+	if winW <= 0 || winH <= 0 {
+		return 0, 0
+	}
+	cw, ch := stageChromeW, stageChromeH
+	if fullscreenState {
+		cw, ch = 0, 0
+	}
+	stageW := float64(winW - cw)
+	stageH := float64(winH - ch)
 	w, h := StageVideoRect(stageW, stageH)
 	return int(w + 0.5), int(h + 0.5)
 }
