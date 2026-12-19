@@ -310,6 +310,32 @@ func StartEpisodePlayback(raw, format string, th int) {
 	}()
 }
 
+// StartPlayAsync 供 GX 的 doPlay 调用：在后台线程建本地缓冲代理并预热，
+// 拿到地址后回投 videoSrc + playing + VideoPlay。
+//
+// 关键：绝不在 UI 线程同步做这件事。GX 的 onClick 在 UI 线程同步派发，
+// StartStreamProxy 内部 WaitWarm(10,12s) 慢源上最长阻塞 12 秒——表现为
+// 「点了播放没画面/界面卡死」。后台化后界面立即进入播放态，缓冲就绪即出画面。
+func StartPlayAsync(raw, format string, th int) {
+	if raw == "" {
+		return
+	}
+	go func() {
+		src := raw
+		f := strings.ToLower(format)
+		if f != "m3u8" && f != "mpd" {
+			if proxied := StartStreamProxy(raw, th); proxied != "" {
+				src = proxied
+			}
+		}
+		_ = signal.Safe(func() {
+			videoSrc(src)
+			playing(true)
+			VideoPlay()
+		})
+	}()
+}
+
 // SelectEpisodeAsync 选中一集。直链直接用；剧集页则抓该页提取视频源（优先 m3u8）
 // 再回投。epTitle 展示在舞台，idx 用于上一集/下一集定位。
 func SelectEpisodeAsync(ep sniffer.Episode, idx int) {

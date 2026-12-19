@@ -216,18 +216,24 @@ func doPlay() {
         parseMsg = "先解析并选择一个片源"
         return
     }
+    // 首次点播放：立即回投 playing=true 让界面/按钮马上进入播放态，绝不在 UI
+    // 线程同步建代理。旧逻辑同步调 StartStreamProxy → WaitWarm(10,12s)，
+    // onClick 在 UI 线程同步派发，缓冲慢时最长卡住界面 12 秒，用户看到的就是
+    // 「点了播放没反应/没画面」。改为后台建代理，拿到地址再回投 videoSrc。
+    playing = true
     if videoSrc == "" {
         // 直链：走本地多段缓冲代理，边下边播 + 多线程预取 + 可 seek。
         // m3u8 / mpd 不是单文件 Range 源，交给 HLS/DASH 链路合并后播放。
         if cacheKind == "m3u8" || cacheKind == "mpd" {
             videoSrc = selectedURL
+            VideoPlay()
         } else {
-            let proxied = StartStreamProxy(selectedURL, threads)
-            videoSrc = PickStr(proxied == "", selectedURL, proxied)
+            StartPlayAsync(selectedURL, cacheKind, threads)
         }
+    } else {
+        // 已有源（暂停后恢复/全屏重建后）：直接播放，不重建解码器。
+        VideoPlay()
     }
-    playing = true
-    VideoPlay()
 }
 
 func doPause() {
