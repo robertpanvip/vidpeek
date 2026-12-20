@@ -1,0 +1,83 @@
+// VidPeek —— 网页视频本地影院。
+// 核心是「播放」：解析片源后在这里流畅观看；多线程快取只是让播放更稳的幕后手段。
+// 界面遵循 Apple Design Skill（macOS utility / 连续圆角 / 受光边缘 / 单一强调色）。
+// 业务桥接在 bridge.go（手写 Go）；GX 只管界面与响应式状态。
+package main
+
+import (
+    "github.com/robertpanvip/vidpeek/sniffer"
+)
+
+// ---- 响应式状态 ----
+sig pageURL = ""
+sig candidates = []sniffer.Entry{}
+sig selectedURL = ""
+sig selectedLabel = ""
+sig selectedFmt = ""
+sig parsing = false
+sig parseMsg = ""
+sig parseErr = ""
+// 本次解析命中的方式（直链/页面标签/苹果CMS加密/浏览器渲染…）
+sig parseBy = ""
+sig threads = 8
+sig dlPercent = 0.0
+sig dlSpeed = ""
+sig dlBytes = ""
+sig dlState = "idle"
+sig dlErr = ""
+sig videoSrc = ""
+sig videoPath = ""
+// 解码/起播失败提示（后端 videostate=error 或起播看门狗超时）。非空时在舞台覆盖显示错误+重试，
+// 避免 videoSrc 已设置但解码失败时一直黑屏、用户得不到任何反馈。
+sig videoErr = ""
+sig playing = false
+sig rate = 1.0
+// 真实播放进度（由后端解码器实时状态驱动）
+sig playTime = 0.0
+sig playDuration = 0.0
+// 剧集导航
+sig episodes = []sniffer.Episode{}
+sig currentEp = 0
+sig epTitle = ""
+// 页面剧名（电视剧/视频名称），异步抓页面 <title> 得到
+sig mediaTitle = ""
+// 本机 Chrome Cookie 自动同步状态
+sig cookieMsg = ""
+sig cookieCount = 0
+// 当前源格式（决定走普通下载还是 HLS 合并）
+sig cacheKind = "mp4"
+// 窗口逻辑尺寸（bridge 轮询真实窗口，全屏/缩放时驱动 video 自适应）
+sig winW = 1180
+sig winH = 780
+// video 的 16:9 实际显示像素尺寸（由 StageVideoSize(winW,winH) 算出）
+sig videoW = 772
+sig videoH = 434
+// 全屏状态（bridge 与 GX 共享，控制图标切换）
+sig fullscreen = false
+// AI 超分状态：idle / probing / running / done / error / needinstall / installing
+sig aiState = "idle"
+sig aiProgress = 0
+sig aiMsg = ""
+sig aiDevice = ""
+
+// ---- 配色 / 字号令牌（Apple 2025+ 深色语义）----
+const C_BG = "#0b0b0d"
+const C_PANEL = "#161618"
+const C_STAGE = "#08080a"
+const C_SURFACE = "#1c1c1e"
+const C_SURFACE_2 = "#232325"
+const C_INPUT = "#1c1c1e"
+const C_LINE = "#ffffff14"
+const C_GLASS_EDGE = "#ffffff5c"
+const C_TEXT = "#f5f5f7"
+const C_TEXT2 = "#98989f"
+const C_TEXT3 = "#6e6e73"
+const C_ACCENT = "#0a84ff"
+const C_ACCENT_DIM = "#0a84ff26"
+const C_GREEN = "#30d158"
+const C_RED = "#ff453a"
+const C_ORANGE = "#ff9f0a"
+const R_PANEL = "18"
+const R_CARD = "12"
+const R_SMALL = "8"
+const SQUI = "continuous"

@@ -1,7 +1,17 @@
-# GX 转译产物（由 build.sh 从 main.gx 生成）
-main.go
-vidpeek
+# GX 转译产物（由 build.sh 从 cmd/vidpeek/*.gx 生成，与手写 .go 同包）
+# -root 模式：state/actions/widgets/stage/app.gx → 同名 .go
+cmd/vidpeek/state.go
+cmd/vidpeek/actions.go
+cmd/vidpeek/widgets.go
+cmd/vidpeek/stage.go
+cmd/vidpeek/app.go
 preview-tree.json
+
+# 最终可分发产物目录（build.sh 统一输出 exe + ffmpeg + ffprobe 到此处）
+dist/
+
+# 本地录制演示视频（体积大，非构建输入）
+docs/demos/
 
 # 下载内容
 vidpeek-downloads/
@@ -11,11 +21,11 @@ vidpeek-downloads/
 # ffmpeg 裁剪版构建中间产物（源码树 + 编译目录，体积大）
 .ffmpeg-build/
 
-# build.sh 复制到 exe 同目录的 ffmpeg（bundled/ 里的成品单独保留，用于随包分发）
+# 旧布局遗留的本地构建产物（根目录，迁移前生成；新布局产物在 dist/）
 /ffmpeg
 /ffmpeg.exe
-# 运行时依赖：ffprobe（时长探测）、Windows GUI 兼容层、以及 go build 产物。
-# 这些由构建脚本复制到 exe 同目录，属于本地构建产物，不入库。
+/ffprobe
 /ffprobe.exe
 /wglcompat.dll
+/vidpeek
 /vidpeek.exe

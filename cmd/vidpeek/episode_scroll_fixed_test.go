@@ -12,17 +12,34 @@ package main
 
 import (
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
 
-// TestRightPanelFixedHeight 断言 main.gx 右栏用固定像素高度而非 100%。
-func TestRightPanelFixedHeight(t *testing.T) {
-	data, err := os.ReadFile("main.gx")
-	if err != nil {
-		t.Fatal(err)
+// gxSources 把所有 GX 真源拼起来搜索。main.gx 已拆成 state/actions/widgets/stage/app.gx，
+// 这些源码级断言不应依赖某个符号落在哪个文件。
+func gxSources(t *testing.T) string {
+	t.Helper()
+	files, err := filepath.Glob("*.gx")
+	if err != nil || len(files) == 0 {
+		t.Fatalf("未找到 GX 真源: %v", err)
 	}
-	s := string(data)
+	var sb strings.Builder
+	for _, f := range files {
+		b, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sb.Write(b)
+		sb.WriteByte('\n')
+	}
+	return sb.String()
+}
+
+// TestRightPanelFixedHeight 断言右栏用固定像素高度而非 100%。
+func TestRightPanelFixedHeight(t *testing.T) {
+	s := gxSources(t)
 	// 定位右栏声明（片源栏，带 overflow="auto"）。
 	idx := strings.Index(s, `overflow="auto"`)
 	if idx < 0 {
@@ -42,11 +59,7 @@ func TestRightPanelFixedHeight(t *testing.T) {
 
 // TestPickUsesImmediatePlayback 断言 pick() 改为即时起播，不再全量下载。
 func TestPickUsesImmediatePlayback(t *testing.T) {
-	data, err := os.ReadFile("main.gx")
-	if err != nil {
-		t.Fatal(err)
-	}
-	s := string(data)
+	s := gxSources(t)
 	start := strings.Index(s, "func pick(")
 	if start < 0 {
 		t.Fatal("找不到 pick()")

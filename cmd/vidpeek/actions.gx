@@ -1,0 +1,234 @@
+// actions.gx —— 业务动作：解析/选源/下载/播放/倍速/全屏/超分。
+package main
+
+import (
+    scene "github.com/robertpanvip/gox-core/runtime/scene"
+    Signal "github.com/robertpanvip/gox-core/runtime/signal"
+    "strings"
+    "github.com/robertpanvip/vidpeek/sniffer"
+)
+
+
+// ---- 动作 ----
+
+func doParse() {
+    if parsing { return }
+    let raw = pageURL
+    if raw == "" {
+        parseErr = "粘贴一个网页地址，或直接粘贴视频直链"
+        parseMsg = ""
+        return
+    }
+    // 新页面：同步清空旧结果，再并行解析视频源与剧集列表（避免异步完成顺序导致剧集被误清）。
+    episodes = []sniffer.Episode{}
+    epTitle = ""
+    mediaTitle = ""
+    currentEp = 0
+    cookieCount = 0
+    cookieMsg = "正在从 Chrome 同步站点 Cookie…"
+    // Cookie 同步、视频源、剧集列表、页面剧名全部在 ParseAsync 内一次抓取完成，
+    // 避免对同一 URL 发起三次重复请求（解析等待久的主因）。
+    ParseAsync(raw)
+}
+
+// doSyncCookie 手动重新从 Chrome 同步当前地址的站点 Cookie。
+func doSyncCookie() {
+    let raw = pageURL
+    if raw == "" {
+        cookieMsg = "请先粘贴网页地址"
+        cookieCount = 0
+        return
+    }
+    cookieMsg = "正在从 Chrome 同步站点 Cookie…"
+    SyncChromeCookiesAsync(raw)
+}
+
+func pick(e sniffer.Entry) {
+    selectedURL = e.URL
+    selectedLabel = e.label
+    selectedFmt = strings.toUpper(e.format)
+    cacheKind = e.format
+    epTitle = ""
+    playing = false
+    videoSrc = ""
+    dlPercent = 0
+    dlErr = ""
+    CloseStreamProxy()
+    CancelFetch()
+    // 选中即即时起播（边下边播），不再等整集全量下载完成——全量下载期间
+    // dlState=running 会让 Stage 显示「正在准备播放…」遮罩盖住画面，看起来像播不了。
+    StartEpisodePlayback(e.URL, e.format, threads)
+    dlState = "done"
+    dlBytes = "边下边播"
+}
+
+// selectEp 选中某一集（剧集导航）。
+func selectEp(idx int) {
+    if idx < 0 || idx >= len(episodes) { return }
+    SelectEpisodeAsync(episodes[idx], idx)
+}
+
+func prevEp() { selectEp(currentEp - 1) }
+func nextEp() { selectEp(currentEp + 1) }
+
+// applyFetch 统一处理下载/HLS 回投的进度快照。dest 在完成时装载到本地播放。
+func applyFetch(p FetchProgress, dest string) {
+    if p.state == "done" {
+        dlState = "done"
+        dlPercent = 100
+        dlSpeed = ""
+        dlBytes = "本地就绪"
+        if !playing {
+            // 本地文件全量就绪，关闭多段缓冲代理并改用本地文件播放。
+            CloseStreamProxy()
+            videoSrc = dest
+        }
+        return
+    }
+    if p.state == "error" {
+        dlState = "error"
+        dlErr = p.errMsg
+        return
+    }
+    if p.state == "canceled" {
+        dlState = "idle"
+        dlPercent = 0
+        dlBytes = "已取消"
+        return
+    }
+    if p.state == "paused" {
+        dlState = "paused"
+        return
+    }
+    dlPercent = p.percent
+    dlSpeed = p.speed
+    dlBytes = p.loadedText
+    dlState = "running"
+}
+
+func doCache() {
+    if selectedURL == "" {
+        dlErr = "先从右侧选一个片源"
+        dlState = "error"
+        return
+    }
+    dlErr = ""
+    dlState = "running"
+    dlPercent = 0
+    dlSpeed = "—"
+    dlBytes = "准备中…"
+    let dest = PickStr(cacheKind == "m3u8", HlsDestFor(selectedURL), PickStr(cacheKind == "mpd", DashDestFor(selectedURL), DestFor(selectedURL)))
+    videoPath = dest
+    if cacheKind == "m3u8" {
+        dlBytes = "解析 HLS 播放列表…"
+        StartHLSFetch(selectedURL, dest, threads, func(p FetchProgress) {
+            Signal.safe(() => applyFetch(p, dest))
+        })
+        return
+    }
+    if cacheKind == "mpd" {
+        dlBytes = "解析 DASH MPD…"
+        StartDASHFetch(selectedURL, dest, threads, func(p FetchProgress) {
+            Signal.safe(() => applyFetch(p, dest))
+        })
+        return
+    }
+    StartFetch(selectedURL, dest, threads, func(p FetchProgress) {
+        Signal.safe(() => applyFetch(p, dest))
+    })
+}
+
+// retryPlay 从解码失败态恢复：清错误、丢弃旧源，重新走完整起播流程。
+func retryPlay() {
+    videoErr = ""
+    doPlay()
+}
+
+func doPlay() {
+    if selectedURL == "" {
+        parseMsg = "先解析并选择一个片源"
+        return
+    }
+    // 重新起播先清掉上一次的失败提示
+    videoErr = ""
+    // 首次点播放：立即回投 playing=true 让界面/按钮马上进入播放态，绝不在 UI
+    // 线程同步建代理。旧逻辑同步调 StartStreamProxy → WaitWarm(10,12s)，
+    // onClick 在 UI 线程同步派发，缓冲慢时最长卡住界面 12 秒，用户看到的就是
+    // 「点了播放没反应/没画面」。改为后台建代理，拿到地址再回投 videoSrc。
+    playing = true
+    if videoSrc == "" {
+        // 直链：走本地多段缓冲代理，边下边播 + 多线程预取 + 可 seek。
+        // m3u8 / mpd 不是单文件 Range 源，交给 HLS/DASH 链路合并后播放。
+        if cacheKind == "m3u8" || cacheKind == "mpd" {
+            videoSrc = selectedURL
+            VideoPlay()
+        } else {
+            StartPlayAsync(selectedURL, cacheKind, threads)
+        }
+    } else {
+        // 已有源（暂停后恢复/全屏重建后）：直接播放，不重建解码器。
+        VideoPlay()
+    }
+}
+
+func doPause() {
+    playing = false
+    VideoPause()
+}
+
+func togglePlay() {
+    if playing { doPause() } else { doPlay() }
+}
+
+func doReplay() {
+    playing = true
+    VideoReplay()
+}
+
+// 倍速控制：慢放 / 快放。档位在 bridge 统一管理（0.25~4×），
+// GX 侧只把返回的倍速回投到 signal，保证显示与实际解码速率一致。
+func rateDown() {
+    rate = VideoRateStep(-1)
+}
+
+func rateUp() {
+    rate = VideoRateStep(1)
+}
+
+func rateReset() {
+    rate = VideoRateReset()
+}
+
+// seekAt 进度条点击：按点击 x 在进度条盒子里的比例跳转到对应时间点。
+// 视频帧由 video 节点显示、声音由独立 audio 节点播放，两者都按 seek-to 重建解码，
+// 因此同时驱动两者保持音画同步。
+func seekAt(ctx scene.EventContext) {
+    if ctx.Synthetic == nil || playDuration <= 0 { return }
+    let sec = VideoSeekAtX(ctx.Synthetic.X) * playDuration
+    if sec < 0 { sec = 0 }
+    if sec > playDuration { sec = playDuration }
+    playTime = sec
+    VideoSeek(sec)
+}
+
+// 全屏：委托 bridge 切窗口，并把权威状态回投到 GX signal（控制图标）。
+func toggleFullscreen() {
+    fullscreen = ToggleFullscreen()
+}
+
+// AI 超分：idle/done 时探测并启动；running/probing/installing 时取消；
+// needinstall 时一键安装 torch（装完自动接着超分）。
+// 关键：GX 里 signal 读取必须内联进 JSX/表达式，不能用 let 包成静态快照。
+func toggleAIUpscale() {
+    if aiState == "running" || aiState == "probing" || aiState == "installing" {
+        CancelAIUpscale()
+        return
+    }
+    if aiState == "needinstall" {
+        InstallAIDeps()
+        return
+    }
+    StartAIUpscale()
+}
+
+func setThreads(n int) { threads = n }

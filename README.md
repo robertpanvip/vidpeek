@@ -18,21 +18,23 @@
 
 ## 架构
 
+标准 Go 项目布局：go.mod 在根目录，主程序源码在 `cmd/vidpeek/`，可分发产物统一在 `dist/`。
+
 ```
-main.gx          GX 源码：Apple Design 影院界面 + signal 状态（舞台 / 片源栏 / 剧集网格）
-bridge.go        手写 Go：Rust 后端装配、sniffer/下载引擎桥、多段缓冲代理桥、剧集切换、离屏截图
-streambuffer.go  多段缓冲核心：N 线程 HTTP Range 并行预取 + 预取窗口 + seek + 无 Range 降级
-streamproxy.go   本地边下边播代理：127.0.0.1 随机端口，完整 Range/206/416/HEAD 语义喂给 ffmpeg
+cmd/vidpeek/     主程序（package main，GX 真源 + 手写 Go 同包）
+  ├─ *.gx        GX 真源（拆分为 5 个同包文件，gox -root 模式编译）：
+  │              state（sig/const 令牌）/ actions（业务动作）/ widgets（小组件）
+  │              / stage（播放舞台）/ app（装配 + main 入口）
+  ├─ bridge.go   手写 Go：Rust 后端装配、sniffer/下载引擎桥、多段缓冲代理、剧集切换、离屏截图
+  ├─ streambuffer.go  多段缓冲核心：N 线程 HTTP Range 并行预取 + 预取窗口 + seek + 无 Range 降级
+  ├─ streamproxy.go   本地边下边播代理：127.0.0.1 随机端口，完整 Range/206/416/HEAD 语义喂给 ffmpeg
+  ├─ hlsfetch.go      HLS 并发下载分片 + AES-128 解密 + ffmpeg 合并为 mp4
+  └─ *_test.go        端到端/单元：解析→下载→校验、HLS 合并、剧集切换、多段预取、代理语义
 sniffer/         纯 Go：HTML 视频直链提取 + 剧集列表解析（episode.go）+ HLS 解析（hls.go）
-                  + 浏览器兜底：Windows 用系统 WebView2（browser_windows.go），其它平台用 rod 无头 Chrome（browser_other.go）
-hlsfetch.go      HLS 并发下载分片 + AES-128 解密 + ffmpeg 合并为 mp4
-e2e_test.go      端到端：解析 → 8 线程下载 → 字节校验
-hlsfetch_test.go 端到端：明文/加密 HLS 合并 → ffprobe 校验
-episode_e2e_test.go 端到端：剧集索引 → 切集 → 抓该集视频源
-streambuffer_test.go 单元测试：多段并行预取、seek、EOF、无 Range 降级、块规划
-streamproxy_test.go  端到端：代理 Range/206/416/HEAD 语义
-streamproxy_e2e_test.go 端到端：真实视频经多段代理被 ffprobe 探测 + ffmpeg 解码出帧
-design.md        Apple Design 设计规格（token / 状态 / 文案 / 无障碍）
+                  + 浏览器兜底：Windows 用系统 WebView2，其它平台用 rod 无头 Chrome
+docs/            设计规格（design.md）、演示视频（demos/）、界面截图
+verify/          真机/沙箱验证脚本与报告（滚动、文字居中、虚拟滚动等专项）
+dist/            构建产物：vidpeek(.exe) + ffmpeg(.exe) + ffprobe + wglcompat.dll（可分发）
 ```
 
 解析与下载都是纯 Go 能力，跑在桌面宿主的 `net/http` 上，**没有浏览器 CORS 限制**——这正是
@@ -46,24 +48,27 @@ design.md        Apple Design 设计规格（token / 状态 / 文案 / 无障碍
 Linux/macOS 的浏览器兜底需系统有 Chrome/Chromium（可用 `BROWSER_BIN` 指定，未安装则自动降级）；ffmpeg（播放与 HLS 合并用）。
 
 ```bash
-bash build.sh          # gox build main.gx → main.go，再 go build → ./vidpeek
-./vidpeek              # 运行桌面窗口
-./vidpeek -offscreen -out .   # 无显示器下产出 preview.png + preview-tree.json
+bash build.sh          # gox -root 转译 cmd/vidpeek/*.gx → *.go，go build → dist/vidpeek
+dist/vidpeek           # 运行桌面窗口
+dist/vidpeek -offscreen -out .   # 无显示器下产出 preview.png + preview-tree.json
 ```
+
+`dist/` 是唯一产物目录：build.sh 把可执行文件与裁剪版 ffmpeg/ffprobe 都输出到此处，
+打包时 CI 再补入 `wglcompat.dll`。`dist/` 整个目录可直接压缩分发。
 
 **零配置 ffmpeg（推荐）**：程序按 `FFMPEG_PATH → 应用同目录 → PATH` 定位 ffmpeg。
 随包携带一个裁剪版即免安装（约 3.8MB，对比完整版 80MB+）：
 
 ```bash
 bash scripts/build_ffmpeg.sh linux     # 或 windows（需 mingw-w64）
-bash build.sh                          # 自动把 bundled/ffmpeg/<平台>/ffmpeg 复制到 exe 同目录
+bash build.sh                          # 自动把 bundled/ffmpeg/<平台>/ffmpeg 复制到 dist/（exe 同目录）
 ```
 
 裁剪版只保留播放所需能力（H.264/HEVC/VP9/AAC 解码、mp4/ts/flv/hls 解封装、
 rawvideo 输出、http/https 网络协议）。`scripts/build_ffmpeg.sh` 首次会下载 FFmpeg 源码，
 可用 `FFMPEG_SRC` / `FFMPEG_VERSION` 覆盖。未随包时自动回退系统 PATH 里的 ffmpeg。
 
-自定义下载目录：`GX_DOWNLOAD_DIR=/path ./vidpeek`（默认 `~/Videos/VidPeek`）。
+自定义下载目录：`GX_DOWNLOAD_DIR=/path dist/vidpeek`（默认 `~/Videos/VidPeek`）。
 编译需 Go 1.27.4（`GOTOOLCHAIN=auto GOSUMDB=sum.golang.org`）。
 
 ### 冷启动
@@ -71,7 +76,7 @@ rawvideo 输出、http/https 网络协议）。`scripts/build_ffmpeg.sh` 首次�
 `build.sh` 用 `go build -ldflags="-s -w"` 去除 DWARF 调试段与符号表——Rust 静态库
 （LTO fat）会把 `.debug_*` 带进最终 ELF，导致二进制 35MB→26MB。冷启动时首次从磁盘
 加载代码页的开销随之下降（清 page cache 的极端条件下实测约 2.9s→2.6s，热启动仍 ~290ms）。
-诊断方法：`GX_BOOT_PROFILE=1 ./vidpeek` 打印启动各阶段耗时（Go 侧 `[boot-go]`、Rust 侧
+诊断方法：`GX_BOOT_PROFILE=1 dist/vidpeek` 打印启动各阶段耗时（Go 侧 `[boot-go]`、Rust 侧
 `[boot]`，默认零开销）。
 
 实测结论：冷启动大头是**首次从磁盘加载可执行文件代码页**，而非 shader 编译——

@@ -1,0 +1,122 @@
+// widgets.gx —— 小组件：来源行/剧集格子/标签/状态/等待动画。
+package main
+
+import (
+    scene "github.com/robertpanvip/gox-core/runtime/scene"
+    "strings"
+    "fmt"
+    "github.com/robertpanvip/vidpeek/sniffer"
+)
+
+// ---- 小组件 ----
+
+func SourceRow(props scene.Props) *scene.Instance {
+    let e = scene.get[sniffer.Entry](props, "entry")()
+    let chosen = e.URL == selectedURL
+    let bg = PickStr(chosen, C_ACCENT_DIM, C_SURFACE)
+    let edge = PickStr(chosen, C_ACCENT + "80", C_LINE)
+    let fmtC = PickStr(e.format == "m3u8" || e.format == "mpd", C_ORANGE, C_ACCENT)
+    let fmtUpper = strings.toUpper(e.format)
+    let dot = PickStr(chosen, C_ACCENT, C_TEXT3)
+    return <div gx-role="button" cursor="pointer" onClick={() => pick(e)} testid="sourcerow" bg={bg} border={edge} border-width="1" border-radius={R_CARD} corner-style={SQUI} padding="10" flex-direction="row" align-items="center" gap="10" width="100%">
+        <span bg={fmtC} color="#0b0b0d" font-size="10" weight="bold" padding="3" border-radius="5" corner-style={SQUI} min-width="34" text-align="center">{fmtUpper}</span>
+        <div flex-direction="column" gap="3" width="100%">
+            <div flex-direction="row" align-items="center" gap="6" width="100%">
+                <span bg={dot} width="5" height="5" border-radius="999"/>
+                <span color={C_TEXT} font-size="13" weight="bold" overflow="hidden" white-space="nowrap">{e.label}</span>
+            </div>
+            <span color={C_TEXT3} font-size="10" overflow="hidden" white-space="nowrap">{e.URL}</span>
+            if chosen && dlState != "idle" {
+                <div flex-direction="row" align-items="center" gap="6" width="100%">
+                    <div bg="#ffffff14" height="3" border-radius="999" width="100%">
+                        <div bg={PickStr(dlState == "error", C_RED, C_ACCENT)} height="3" border-radius="999" width={fmt.sprint(int(dlPercent), "%")}/>
+                    </div>
+                    <span color={PickStr(dlState == "error", C_RED, C_TEXT2)} font-size="10" min-width="34" text-align="right">{fmt.sprint(int(dlPercent), "%")}</span>
+                </div>
+            }
+        </div>
+    </div>
+}
+
+func EpisodeChip(props scene.Props) *scene.Instance {
+    let idx = scene.get[int](props, "idx")()
+    // currentEp 是 signal：比较必须内联进 JSX，不能用 let 包成静态快照（否则高亮不随切集刷新）。
+    return <div gx-role="button" cursor="pointer" onClick={() => selectEp(idx)} bg={PickStr(idx == currentEp, C_ACCENT, C_SURFACE)} border-radius={R_SMALL} corner-style={SQUI} height="30" flex-direction="column" align-items="center" justify-content="center" width="100%">
+        <span color={PickStr(idx == currentEp, "#ffffff", C_TEXT2)} font-size="11" weight="bold">{fmt.sprint(idx + 1)}</span>
+    </div>
+}
+
+func SectionLabel(props scene.Props) *scene.Instance {
+    let text = scene.get[string](props, "text")()
+    return <span color={C_TEXT2} font-size="11" weight="bold" letter-spacing="0.6">{text}</span>
+}
+
+func MiniStatus(props scene.Props) *scene.Instance {
+    let kind = scene.get[string](props, "kind")()
+    let msg = scene.get[string](props, "msg")()
+    let color = C_TEXT2
+    if kind == "error" { color = C_RED }
+    if kind == "ok" { color = C_GREEN }
+    if kind == "busy" { color = C_ACCENT }
+    return <span color={color} font-size="11">{msg}</span>
+}
+
+// ---- 等待动画（GX 声明式关键帧，Rust/wgpu 后端逐帧采样绝对时钟）----
+// 全部走 style={{...}} 内嵌 animation 对象：编译器 lower 成 scene.AnimationStyle，
+// 后端把 transform(rotate/scale) 与 opacity 逐帧插值写回临时树，不污染常驻样式。
+// 亮弧用内联 SVG（circle + stroke-dasharray）做成 img 节点作为旋转节点自身图元——
+// GPU rotate 只作用于节点自身图元、不继承子节点，且 linear-gradient 亮带旋转只会
+// 得到一条直条（不是圆弧），border-top-color 单边路径不认圆角会画成方框。SVG 是三端一致的真圆弧。
+
+// SpinnerRing 是紧凑旋转进度环：暗色整圆轨道 + 一段 accent 亮弧，SVG 真圆弧。
+func SpinnerRing(props scene.Props) *scene.Instance {
+    // rotate 动画必须挂在真正绘制图元的 img 上：Rust 后端 transform 只作用于
+    // 节点自身图元、不继承子树（CSS 语义 bug），挂在空 div 上亮弧不会转。
+    return <div style={{ width: 14, height: 14 }}>
+        <img src="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIxMDAiIGhlaWdodD0iMTAwIiB2aWV3Qm94PSIwIDAgMTAwIDEwMCI+PGNpcmNsZSBjeD0iNTAiIGN5PSI1MCIgcj0iNDIiIGZpbGw9Im5vbmUiIHN0cm9rZT0iI2ZmZmZmZjMwIiBzdHJva2Utd2lkdGg9IjgiLz48Y2lyY2xlIGN4PSI1MCIgY3k9IjUwIiByPSI0MiIgZmlsbD0ibm9uZSIgc3Ryb2tlPSIjMGE4NGZmIiBzdHJva2Utd2lkdGg9IjEwIiBzdHJva2UtbGluZWNhcD0icm91bmQiIHN0cm9rZS1kYXNoYXJyYXk9IjY2IDI2NCIgdHJhbnNmb3JtPSJyb3RhdGUoLTkwIDUwIDUwKSIvPjwvc3ZnPg==" width="14" height="14" style={{ animation: { duration: 850, iterations: -1, keyframes: [
+            { offset: 0, props: { transform: "rotate(0deg)" } },
+            { offset: 1, props: { transform: "rotate(360deg)" } },
+        ] } }}/>
+    </div>
+}
+
+// LoadingOrb 是影院舞台中央的主等待动画：
+// 两层同心呼吸光晕（相位错开的 scale+opacity）+ 一圈绕行的 accent 亮弧 + 中心静态片名占位。
+// 亮弧是 SVG 真圆弧 img 节点（旋转节点自身图元，随 rotate 一起转）；呼吸营造「活着的影院」氛围。
+func LoadingOrb(props scene.Props) *scene.Instance {
+    let title = scene.get[string](props, "title")()
+    let sub = scene.get[string](props, "sub")()
+    return <div flex-direction="column" align-items="center" justify-content="center" gap="18" width="100%">
+        // 呼吸光晕容器（外层）：缓慢一呼一吸
+        <div style={{ width: 118, height: 118, borderRadius: 999, bg: "#0a84ff14", animation: { duration: 2000, iterations: -1, keyframes: [
+            { offset: 0, props: { transform: "scale(0.86)", opacity: 0.45 } },
+            { offset: 0.5, props: { transform: "scale(1.06)", opacity: 1 } },
+            { offset: 1, props: { transform: "scale(0.86)", opacity: 0.45 } },
+        ] } }} flex-direction="column" align-items="center" justify-content="center">
+            // 内层光晕：相位与外层错开，叠加出层次
+            <div style={{ width: 96, height: 96, borderRadius: 999, bg: "#0a84ff1f", animation: { duration: 2000, iterations: -1, keyframes: [
+                { offset: 0, props: { transform: "scale(1.05)", opacity: 0.9 } },
+                { offset: 0.5, props: { transform: "scale(0.92)", opacity: 0.4 } },
+                { offset: 1, props: { transform: "scale(1.05)", opacity: 0.9 } },
+            ] } }} flex-direction="column" align-items="center" justify-content="center">
+                // 绕行亮弧：rotate 关键帧必须写在 img 自身（真正绘制图元的节点）。
+                // Rust 后端 transform 不继承子节点，写在空 div 上亮弧不会转。
+                <div style={{ width: 74, height: 74 }}>
+                    <img src="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIxMDAiIGhlaWdodD0iMTAwIiB2aWV3Qm94PSIwIDAgMTAwIDEwMCI+PGNpcmNsZSBjeD0iNTAiIGN5PSI1MCIgcj0iNDIiIGZpbGw9Im5vbmUiIHN0cm9rZT0iI2ZmZmZmZjI0IiBzdHJva2Utd2lkdGg9IjMiLz48Y2lyY2xlIGN4PSI1MCIgY3k9IjUwIiByPSI0MiIgZmlsbD0ibm9uZSIgc3Ryb2tlPSIjMGE4NGZmIiBzdHJva2Utd2lkdGg9IjQiIHN0cm9rZS1saW5lY2FwPSJyb3VuZCIgc3Ryb2tlLWRhc2hhcnJheT0iNjYgMjY0IiB0cmFuc2Zvcm09InJvdGF0ZSgtOTAgNTAgNTApIi8+PC9zdmc+" width="74" height="74" style={{ animation: { duration: 1100, iterations: -1, keyframes: [
+                        { offset: 0, props: { transform: "rotate(0deg)" } },
+                        { offset: 1, props: { transform: "rotate(360deg)" } },
+                    ] } }}/>
+                </div>
+            </div>
+        </div>
+        // 文案：标题呼吸淡入淡出，副标题静态
+        <div flex-direction="column" align-items="center" gap="7">
+            <span style={{ animation: { duration: 1800, iterations: -1, keyframes: [
+                { offset: 0, props: { opacity: 0.55 } },
+                { offset: 0.5, props: { opacity: 1 } },
+                { offset: 1, props: { opacity: 0.55 } },
+            ] } }} color={C_TEXT} font-size="17" weight="bold" letter-spacing="0.2">{title}</span>
+            <span color={C_TEXT2} font-size="12">{sub}</span>
+        </div>
+    </div>
+}

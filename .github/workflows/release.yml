@@ -107,7 +107,7 @@ jobs:
           cd vidpeek
           python - <<'PY'
           import struct
-          d = open('vidpeek.exe', 'rb').read()
+          d = open('dist/vidpeek.exe', 'rb').read()
           pe = struct.unpack_from('<I', d, 0x3c)[0]
           nsec = struct.unpack_from('<H', d, pe + 6)[0]
           optsz = struct.unpack_from('<H', d, pe + 20)[0]
@@ -127,12 +127,16 @@ jobs:
           cd vidpeek
           NAME="VidPeek-${TAG}-windows-x64"
           mkdir -p "../pkg/${NAME}"
-          # build.sh 已把 bundled/ffmpeg/windows/ffmpeg.exe 复制到本目录（同名
-          # ffmpeg.exe）。三者缺一不可：exe 渲染、wglcompat.dll 启动、ffmpeg
-          # 解码画面+声音+探测时长。旧版只打了 exe+dll，用户 PATH 无 ffmpeg 时
-          # 画面/声音/进度条全部失效——务必随包携带。
-          test -f ffmpeg.exe || { echo "致命：缺少随包 ffmpeg.exe，终止打包" >&2; exit 1; }
-          cp vidpeek.exe wglcompat.dll ffmpeg.exe "../pkg/${NAME}/"
+          # 标准布局：build.sh 已把 exe 与裁剪版 ffmpeg.exe/ffprobe.exe 输出到 dist/。
+          # wglcompat.dll 是 CI 单独生成的转发 DLL，打包前补进 dist/，使 dist/ 成为
+          # 唯一产物源。三者缺一不可：exe 渲染、wglcompat.dll 启动、ffmpeg 解码画面
+          # +声音+探测时长。旧版只打 exe+dll，用户 PATH 无 ffmpeg 时画面/声音/进度条
+          # 全失效——务必随包携带。
+          cp wglcompat.dll dist/
+          test -f dist/vidpeek.exe || { echo "致命：缺少 dist/vidpeek.exe，终止打包" >&2; exit 1; }
+          test -f dist/ffmpeg.exe   || { echo "致命：缺少 dist/ffmpeg.exe，终止打包" >&2; exit 1; }
+          test -f dist/wglcompat.dll || { echo "致命：缺少 dist/wglcompat.dll，终止打包" >&2; exit 1; }
+          cp dist/vidpeek.exe dist/wglcompat.dll dist/ffmpeg.exe "../pkg/${NAME}/"
           cd ../pkg
           powershell -NoProfile -Command "Compress-Archive -Path '${NAME}' -DestinationPath '${NAME}.zip' -Force"
 

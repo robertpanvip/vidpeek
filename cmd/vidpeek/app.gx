@@ -1,0 +1,187 @@
+// app.gx —— 应用装配与入口（App + main）。
+package main
+
+import (
+    scene "github.com/robertpanvip/gox-core/runtime/scene"
+    "strings"
+    "fmt"
+    "github.com/robertpanvip/vidpeek/sniffer"
+)
+
+// ---- 应用 ----
+
+func App(props scene.Props) *scene.Instance {
+    if OffscreenMode() {
+        let demo = DemoEntries()
+        candidates = demo
+        selectedURL = demo[0].URL
+        selectedLabel = demo[0].label
+        selectedFmt = strings.toUpper(demo[0].format)
+        parseMsg = fmt.sprint(len(demo), " 个片源")
+        episodes = DemoEpisodes()
+        currentEp = 2
+        epTitle = "第3集"
+        selectedLabel = "第3集"
+        mediaTitle = "牧神记"
+        dlState = "running"
+        dlPercent = 62
+        dlSpeed = "8.4 MB/s"
+        dlBytes = "18.2 / 29.4 MB"
+        if DemoVideoURL() != "" {
+            videoSrc = DemoVideoURL()
+            playing = true
+        }
+    }
+    let parseKind = PickStr(parseErr != "", "error", PickStr(parsing, "busy", "idle"))
+    let parseText = PickStr(parseErr != "", parseErr, PickStr(parseBy == "", parseMsg, parseBy + " · " + parseMsg))
+
+    return <div bg={C_BG} color={C_TEXT} font-size="13" width="100%" height="100%" flex-direction="column">
+        // 工具栏（全屏时隐藏，播放器铺满整个窗口）
+        if !fullscreen {
+        <div height="58" padding="0 20" flex-direction="row" align-items="center" justify-content="space-between" bg="#101012" border-bottom={C_LINE} border-bottom-width="1">
+            <div flex-direction="row" align-items="center" gap="11">
+                <div bg="linear-gradient(135deg, #0a84ff 0%, #0060df 100%)" width="34" height="34" border-radius="10" corner-style={SQUI} flex-direction="column" align-items="center" justify-content="center" box-shadow="0 6px 16px 1px rgba(10,132,255,0.35)">
+                    {Ico("play", "18", "#ffffff")}
+                </div>
+                <div flex-direction="column" gap="1">
+                    <span color={C_TEXT} font-size="15" weight="bold" letter-spacing="0.2">VidPeek</span>
+                    <span color={C_TEXT2} font-size="10">网页视频本地影院</span>
+                </div>
+            </div>
+            <div flex-direction="row" align-items="center" gap="8" bg={C_SURFACE} border={C_LINE} border-width="1" border-radius="999" padding="6 12">
+                {Ico("bolt", "13", C_ACCENT)}
+                <span color={C_TEXT2} font-size="11">本地解码 · 流畅播放</span>
+            </div>
+        </div>
+        }
+
+        // 主体（全屏时 padding 归零：画面真正铺满屏幕）
+        <div flex-direction="row" gap="16" padding={PickStr(fullscreen, "0", "16")} width="100%" height="100%">
+            // 左：影院舞台（主角）
+            <div flex-direction="column" gap="12" width="100%" height="100%">
+                <Stage/>
+                if !fullscreen {
+                <div flex-direction="row" align-items="center" justify-content="space-between" width="100%">
+                    <div flex-direction="row" align-items="center" gap="8">
+                        {Ico("bolt", "14", C_ACCENT)}
+                        <span color={C_TEXT2} font-size="11">多线程快取到后台 · 断点续传 · 完成后自动用本地文件播放</span>
+                    </div>
+                    if dlState == "running" {
+                        <div flex-direction="row" align-items="center" gap="6">
+                            <SpinnerRing/>
+                            <span color={C_ACCENT} font-size="11">{dlSpeed + " · " + dlBytes}</span>
+                        </div>
+                    }
+                    if dlState != "running" {
+                        <MiniStatus kind={PickStr(dlState == "error", "error", PickStr(dlState == "done", "ok", "idle"))} msg={PickStr(dlState == "error", dlErr, PickStr(dlState == "done", "本地就绪", "等待片源"))}/>
+                    }
+                </div>
+                }
+            </div>
+
+            // 右：片源栏（全屏时隐藏）。高度必须是固定像素（不能 100%）——本布局引擎的 100%
+            // 会被内容撑开，box 高 == 内容高导致 overflow:auto 的 max_scroll=0 滚不动。
+            // winH 是窗口逻辑高度，减去 header(58)+padding(32) 得可视高度。
+            // 整栏 overflow:hidden 裁剪内容、不画滚动条；滚动交给剧集网格局部容器，只留一根。
+            // 后端已修复 bug（shows_scrollbar 只认 auto/scroll），hidden 超高不再画死滚动条。
+            if !fullscreen {
+            <div bg={C_PANEL} border-radius={R_PANEL} corner-style={SQUI} padding="16" flex-direction="column" gap="12" width="360" height={fmt.sprint(winH - 90)} overflow="hidden">
+                <div flex-direction="column" gap="3">
+                    <span color={C_TEXT} font-size="17" weight="bold">片源</span>
+                    <span color={C_TEXT2} font-size="11">粘贴网页地址，解析出可播放的视频</span>
+                </div>
+
+                {UrlInput()}
+                <div flex-direction="row" align-items="center" gap="10" width="100%">
+                    <div gx-role="button" cursor="pointer" onClick={doParse} testid="parsebtn" bg={C_ACCENT} width="92" height="34" border-radius="999" flex-direction="row" align-items="center" justify-content="center" gap="6">
+                        {Ico("link", "14", "#ffffff")}
+                        <span color="#ffffff" font-size="12" weight="bold">解析</span>
+                    </div>
+                    <div gx-role="button" cursor="pointer" onClick={doSyncCookie} bg={C_SURFACE_2} height="34" border-radius="999" flex-direction="row" align-items="center" justify-content="center" gap="5" padding="0 10">
+                        {Ico("lock", "13", C_ACCENT)}
+                        <span color={C_TEXT} font-size="11" weight="bold">同步 Cookie</span>
+                    </div>
+                    if parsing {
+                        <div flex-direction="row" align-items="center" gap="6">
+                            <SpinnerRing/>
+                            <span color={C_ACCENT} font-size="11">{parseText}</span>
+                        </div>
+                    }
+                    if !parsing {
+                        <MiniStatus kind={parseKind} msg={parseText}/>
+                    }
+                </div>
+
+                <div flex-direction="row" align-items="center" gap="6" width="100%">
+                    {Ico("lock", "12", PickStr(cookieCount > 0, C_GREEN, C_TEXT3))}
+                    <span color={PickStr(cookieCount > 0, C_GREEN, C_TEXT3)} font-size="10" overflow="hidden" white-space="nowrap">{cookieMsg}</span>
+                </div>
+
+                <div height="1" bg={C_LINE} width="100%"/>
+
+                <div flex-direction="row" align-items="center" justify-content="space-between" width="100%">
+                    <SectionLabel text="可用视频"/>
+                    <span color={C_TEXT3} font-size="11">{fmt.sprint(len(candidates))}</span>
+                </div>
+
+                <div flex-direction="column" gap="8" width="100%">
+                    if len(candidates) == 0 {
+                        <div bg={C_SURFACE} border-radius={R_CARD} corner-style={SQUI} padding="16" flex-direction="column" gap="7" width="100%">
+                            {Ico("link", "22", C_TEXT3)}
+                            <span color={C_TEXT} font-size="12" weight="bold">还没有片源</span>
+                            <span color={C_TEXT2} font-size="11">粘贴文章/视频页地址点「解析」，或直接粘贴 .mp4 / .m3u8 / .mpd 直链。</span>
+                        </div>
+                    }
+                    <For each={candidates} key={(e sniffer.Entry) => e.URL}>{(e sniffer.Entry) => <SourceRow entry={e}/>}</For>
+                </div>
+
+                if len(episodes) > 0 {
+                    <div height="1" bg={C_LINE} width="100%"/>
+
+                    <div flex-direction="column" gap="8" width="100%">
+                        <div flex-direction="row" align-items="center" justify-content="space-between" width="100%">
+                            <SectionLabel text="剧集"/>
+                            <span color={C_ACCENT} font-size="11" weight="bold">{fmt.sprint(currentEp + 1, " / ", len(episodes))}</span>
+                        </div>
+                        // 剧集网格局部滚动：固定视口高度 + overflow:auto，只在这一块滚，
+                        // 右栏其余部分（片源/解析/快取）保持静止。不用分页——分页要翻页查找，
+                        // 滚动一划到底更直观；全量渲染的性能由后端重绘链修复兜底。
+                        <div height={fmt.sprint(EpGridHeight(winH))} overflow="auto" width="100%" bg="#00000030" border-radius={R_SMALL} padding="6">
+                            <div flex-direction="row" flex-wrap="wrap" gap="6" width="100%">
+                                <For each={EpisodeIndices(len(episodes))} key={(i int) => i}>{(i int) => <div width="18%"><EpisodeChip idx={i}/></div>}</For>
+                            </div>
+                        </div>
+                        <span color={C_TEXT3} font-size="10">点集数切换 · 剧集区可独立滚动 · 舞台底部也可上一集/下一集</span>
+                    </div>
+                }
+
+                <div height="1" bg={C_LINE} width="100%"/>
+
+                <div flex-direction="column" gap="8" width="100%">
+                    <div flex-direction="row" align-items="center" justify-content="space-between" width="100%">
+                        <SectionLabel text="快取线程"/>
+                        <div flex-direction="row" gap="4" bg="#00000055" border-radius="999" padding="3">
+                            <div gx-role="button" cursor="pointer" onClick={() => setThreads(4)} bg={PickStr(threads == 4, C_SURFACE_2, "#00000000")} border-radius="999" padding="4 10"><span color={PickStr(threads == 4, C_TEXT, C_TEXT2)} font-size="11" weight="bold">4</span></div>
+                            <div gx-role="button" cursor="pointer" onClick={() => setThreads(8)} bg={PickStr(threads == 8, C_SURFACE_2, "#00000000")} border-radius="999" padding="4 10"><span color={PickStr(threads == 8, C_TEXT, C_TEXT2)} font-size="11" weight="bold">8</span></div>
+                            <div gx-role="button" cursor="pointer" onClick={() => setThreads(16)} bg={PickStr(threads == 16, C_SURFACE_2, "#00000000")} border-radius="999" padding="4 10"><span color={PickStr(threads == 16, C_TEXT, C_TEXT2)} font-size="11" weight="bold">16</span></div>
+                        </div>
+                    </div>
+                    <div flex-direction="row" align-items="center" gap="8" width="100%">
+                        <div gx-role="button" cursor="pointer" onClick={doCache} bg={C_SURFACE_2} border={C_LINE} border-width="1" height="34" border-radius="999" flex-direction="row" align-items="center" justify-content="center" gap="6" width="100%">
+                            {Ico("bolt", "14", C_ACCENT)}
+                            <span color={C_TEXT} font-size="12" weight="bold">快取到本地</span>
+                        </div>
+                        <div gx-role="button" cursor="pointer" onClick={CancelFetch} bg={C_SURFACE} border={C_LINE} border-width="1" height="34" border-radius="999" padding="0 13" flex-direction="column" align-items="center" justify-content="center">
+                            <span color={C_TEXT2} font-size="12">取消</span>
+                        </div>
+                    </div>
+                </div>
+            </div>
+            }
+        </div>
+    </div>
+}
+
+func main() {
+    Launch(() => <App/>)
+}
