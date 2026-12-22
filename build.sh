@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # VidPeek 构建脚本。依赖相邻仓 ../gox-core 与 ../gox-backend。
-# 标准布局：主程序源码在 cmd/vidpeek/，go.mod 在仓库根；所有可分发产物统一输出到 dist/。
+# 标准布局：真源在 cmd/vidpeek/*.gx + 手写 .go；gox dist 把整个项目镜像到 gxdist/；
+# 最终可分发产物（exe + ffmpeg + ffprobe）统一输出到 dist/。
 set -euo pipefail
 cd "$(dirname "$0")"
 
@@ -16,6 +17,7 @@ export GOFLAGS="${GOFLAGS:--mod=mod}"
 
 SRC=cmd/vidpeek
 DIST=dist
+GXDIST=gxdist
 mkdir -p "$DIST"
 
 # 1) 构建 gox 编译器（GX → Go）。每次重建，确保用上 gox-core 的最新跨文件修复。
@@ -27,23 +29,28 @@ else
   GOX=/tmp/gox
 fi
 
-# 2) 转译 GX 源码：多个同包 .gx（-root 项目模式，产物按项目结构写到各 .gx 旁）。
-#    sig 跨文件共享 / const 改名由 gox-core 的契约快照支持（crossfile_sig_test.go）。
-#    app.gx 是入口；proj.Build 会按依赖顺序编译全部 .gx（state/actions/widgets/stage/app）。
-"$GOX" build "$SRC/app.gx" -root "$SRC"
+# 2) gox dist：把整个项目（转译产物 + 同包手写 .go + sniffer 子包 + go.mod/go.sum）
+#    整体镜像到 gxdist/，源码树保持纯净——只有 .gx 真源和手写 .go，不残留任何转译产物。
+#    dist 会把 go.mod 的相对 replace 目标改写为相对 gxdist 的路径，保证镜像可独立编译。
+#    交叉文件 sig / const / 组件降级由 gox-core 契约快照支持（crossfile_sig_test.go）。
+"$GOX" dist . -out "$GXDIST"
 
-# 3) 编译桌面可执行文件。
+# 图标资源：app.syso 必须与 main 包同目录，否则任务栏/资源管理器/Alt-Tab 无图标。
+# gox dist 只镜像 .go，不会带 .syso，需手动把 syso 放进 gxdist/cmd/vidpeek/。
+if [ ! -f "$SRC/app.syso" ]; then
+  go run github.com/akavel/rsrc@v0.10.2 -ico "$SRC/vidpeek.ico" -o "$SRC/app.syso"
+fi
+cp -f "$SRC/app.syso" "$GXDIST/cmd/vidpeek/app.syso"
+
+# 3) 在 gxdist 镜像里编译桌面可执行文件。
 #    -s -w 去掉 DWARF 调试段与符号表：Rust 静态库（LTO fat）会把 .debug_* 带进
 #    最终 ELF，导致二进制 35MB→26MB；冷启动首次从磁盘加载代码页的开销随之下降。
 #    注意：不用 UPX 压缩——实测虽能把 26MB→9.5MB、冷启动再降约 10%，但运行时
 #    解压让热启动从 ~290ms 恶化到 ~880ms（3×），日常重复打开更吃亏，故舍弃。
-# exe 图标资源：rsrc 生成 COFF 对象（.syso），go build 自动链接【包目录】下的 .syso
-# （任务栏/资源管理器/Alt-Tab 显示）。windres 在本机预处理器失效，用 rsrc。
-# .syso 必须与 main 包同目录（cmd/vidpeek/），否则图标不会被链接进去。
-if [ ! -f "$SRC/app.syso" ]; then
-  go run github.com/akavel/rsrc@v0.10.2 -ico "$SRC/vidpeek.ico" -o "$SRC/app.syso"
-fi
-
+# -a 强制重新编译所有依赖包：cgo 链接的 Rust 静态库（libgxbackend_rust.a）内容
+# 变化时，Go 构建缓存只按 #cgo LDFLAGS 字符串判断依赖，不感知 .a 文件内容变化，
+# 会继续复用旧链接产物——表现为"后端明明修了、exe 却还是老行为"。实测踩坑：滚动
+# 修复重编静态库后 build.sh 未加 -a，用户下载的 release 仍是旧逻辑。故此处强制全量。
 # 目标平台统一判断（Windows 产物名固定 vidpeek.exe，PE 补丁与打包依赖此名）
 GOOS_T="${GOOS:-$(go env GOOS 2>/dev/null || echo windows)}"
 if [ "$GOOS_T" = "windows" ]; then
@@ -53,11 +60,10 @@ else
   OUT=vidpeek
   LDFLAGS="-s -w"
 fi
-# -a 强制重新编译所有依赖包：cgo 链接的 Rust 静态库（libgxbackend_rust.a）内容
-# 变化时，Go 构建缓存只按 #cgo LDFLAGS 字符串判断依赖，不感知 .a 文件内容变化，
-# 会继续复用旧链接产物——表现为"后端明明修了、exe 却还是老行为"。实测踩坑：滚动
-# 修复重编静态库后 build.sh 未加 -a，用户下载的 release 仍是旧逻辑。故此处强制全量。
-go build -a -ldflags="$LDFLAGS" -o "$DIST/$OUT" "./$SRC"
+(
+  cd "$GXDIST"
+  go build -a -ldflags="$LDFLAGS" -o "../$DIST/$OUT" ./cmd/vidpeek
+)
 
 # Windows GUI 子系统：cgo 走外部链接，Go 链接器对 PE 只在内链时设置 Subsystem
 # （pe.go），hostlink 不给 gcc 传 --subsystem，-extldflags=-mwindows 也会被忽略
@@ -103,4 +109,5 @@ else
 fi
 
 echo "构建完成：$DIST/$OUT ($(du -h "$DIST/$OUT" | cut -f1))"
+echo "源码镜像：$GXDIST/（gox dist 生成，可独立 go build）"
 echo "运行：$DIST/$OUT  |  离屏截图：$DIST/$OUT -offscreen -out ."

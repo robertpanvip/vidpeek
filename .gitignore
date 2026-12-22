@@ -1,14 +1,10 @@
-# GX 转译产物（由 build.sh 从 cmd/vidpeek/*.gx 生成，与手写 .go 同包）
-# -root 模式：state/actions/widgets/stage/app.gx → 同名 .go
-cmd/vidpeek/state.go
-cmd/vidpeek/actions.go
-cmd/vidpeek/widgets.go
-cmd/vidpeek/stage.go
-cmd/vidpeek/app.go
-preview-tree.json
+# GX 转译产物镜像（gox dist 把整个项目转译并整体镜像到此处，源码树只留 .gx 真源）
+gxdist/
 
 # 最终可分发产物目录（build.sh 统一输出 exe + ffmpeg + ffprobe 到此处）
 dist/
+
+preview-tree.json
 
 # 本地录制演示视频（体积大，非构建输入）
 docs/demos/

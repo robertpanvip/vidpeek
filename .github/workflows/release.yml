@@ -91,9 +91,10 @@ jobs:
           "$VCT/bin/Hostx64/x64/link.exe" -def:vidpeek/wglcompat.def -dll -noentry -machine:x64 -out:vidpeek/wglcompat.dll
           "$VCT/bin/Hostx64/x64/lib.exe"  -def:vidpeek/wglcompat.def -machine:x64 -out:vidpeek/wglcompat.lib
 
-      # build.sh 完成：gox 编译器构建 → main.gx 转译 → 图标资源(app.syso 已提交)
-      # → go build (cgo, windowsgui ldflags) → PE Subsystem 2→3 补丁（Go 外部链接
-      # 时不设置子系统，否则双击弹 cmd 黑框）。
+      # build.sh 完成：gox 编译器构建 → gox dist 把整个项目镜像到 gxdist/
+      # → 图标资源(app.syso)补进镜像 → 在镜像里 go build (cgo, windowsgui ldflags)
+      # → PE Subsystem 2→3 补丁（Go 外部链接时不设置子系统，否则双击弹 cmd 黑框）。
+      # 产物只写到 dist/，gxdist/ 是中间镜像、不参与打包。
       - name: Build vidpeek.exe
         run: |
           export PATH="/c/msys64/mingw64/bin:$PATH"

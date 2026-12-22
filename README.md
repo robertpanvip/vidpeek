@@ -19,10 +19,12 @@
 ## 架构
 
 标准 Go 项目布局：go.mod 在根目录，主程序源码在 `cmd/vidpeek/`，可分发产物统一在 `dist/`。
+源码树保持纯净——只放 `.gx` 真源和手写 `.go`，不残留任何转译产物；转译由 `gox dist` 整体
+镜像到同级目录 `gxdist/`，构建与测试都在镜像里进行。
 
 ```
-cmd/vidpeek/     主程序（package main，GX 真源 + 手写 Go 同包）
-  ├─ *.gx        GX 真源（拆分为 5 个同包文件，gox -root 模式编译）：
+cmd/vidpeek/     主程序源码（package main，GX 真源 + 手写 Go 同包，无转译产物）
+  ├─ *.gx        GX 真源（拆分为 5 个同包文件）：
   │              state（sig/const 令牌）/ actions（业务动作）/ widgets（小组件）
   │              / stage（播放舞台）/ app（装配 + main 入口）
   ├─ bridge.go   手写 Go：Rust 后端装配、sniffer/下载引擎桥、多段缓冲代理、剧集切换、离屏截图
@@ -32,6 +34,8 @@ cmd/vidpeek/     主程序（package main，GX 真源 + 手写 Go 同包）
   └─ *_test.go        端到端/单元：解析→下载→校验、HLS 合并、剧集切换、多段预取、代理语义
 sniffer/         纯 Go：HTML 视频直链提取 + 剧集列表解析（episode.go）+ HLS 解析（hls.go）
                   + 浏览器兜底：Windows 用系统 WebView2，其它平台用 rod 无头 Chrome
+gxdist/          gox dist 生成的完整可编译镜像（转译产物 + 手写 Go + sniffer + go.mod，
+                  replace 路径自动重写；构建/测试在此进行，不提交）
 docs/            设计规格（design.md）、演示视频（demos/）、界面截图
 verify/          真机/沙箱验证脚本与报告（滚动、文字居中、虚拟滚动等专项）
 dist/            构建产物：vidpeek(.exe) + ffmpeg(.exe) + ffprobe + wglcompat.dll（可分发）
@@ -48,12 +52,19 @@ dist/            构建产物：vidpeek(.exe) + ffmpeg(.exe) + ffprobe + wglcomp
 Linux/macOS 的浏览器兜底需系统有 Chrome/Chromium（可用 `BROWSER_BIN` 指定，未安装则自动降级）；ffmpeg（播放与 HLS 合并用）。
 
 ```bash
-bash build.sh          # gox -root 转译 cmd/vidpeek/*.gx → *.go，go build → dist/vidpeek
+bash build.sh          # gox dist 把整个项目镜像到 gxdist/，在镜像里 go build → dist/vidpeek
+bash test.sh           # gox dist 镜像 + 补测试资源，在镜像里 go test ./...
 dist/vidpeek           # 运行桌面窗口
 dist/vidpeek -offscreen -out .   # 无显示器下产出 preview.png + preview-tree.json
 ```
 
-`dist/` 是唯一产物目录：build.sh 把可执行文件与裁剪版 ffmpeg/ffprobe 都输出到此处，
+`gox dist` 把整个项目（转译产物 + 手写 Go + sniffer 子包 + go.mod/go.sum）整体镜像到
+`gxdist/`，源码树只留真源。它会自动把 go.mod 的相对 replace 目标改写为相对 `gxdist/`
+的路径，所以镜像可独立 `go build`。图标资源 `app.syso` 由 build.sh 手动补进镜像
+（`gox dist` 只镜像 `.go`）。测试同理在镜像里跑——`test.sh` 会把 `_test.go`、`.gx` 真源
+与 `ai_upscale.py` 补进镜像后再 `go test`。
+
+`dist/` 是唯一可分发产物目录：build.sh 把可执行文件与裁剪版 ffmpeg/ffprobe 都输出到此处，
 打包时 CI 再补入 `wglcompat.dll`。`dist/` 整个目录可直接压缩分发。
 
 **零配置 ffmpeg（推荐）**：程序按 `FFMPEG_PATH → 应用同目录 → PATH` 定位 ffmpeg。
