@@ -1322,12 +1322,15 @@ func OffscreenMode() bool { return os.Getenv("GX_OFFSCREEN") != "" }
 // ---- 强类型 widget 构造（GX JSX 无法识别外部 Go 包的 struct props，改在 Go 侧构造）----
 
 // Ico 构造内置矢量图标（play/pause/bolt/link/waveform…），替代廉价的字符符号。
-// widgets.Icon 用 scene.Get[string] 读静态字符串 props，不能传 signal（会被断言成零值）。
+// widgets.Icon 走强类型 IconProps：name/color 等字符串字段是 signal.Signal[string]，
+// 静态值用 signal.New 构造；parseIconProps 会直接调用 Color()/Tone()，故全部Signal字段须非 nil。
 func Ico(name, size, color string) *scene.Instance {
-	return widgets.Icon(scene.Props{
-		"name":  name,
-		"size":  size,
-		"color": color,
+	return widgets.Icon(widgets.IconProps{
+		Name:  signal.New(name),
+		Size:  size,
+		Color: signal.New(color),
+		Src:   signal.New(""),
+		Tone:  signal.New(""),
 	})
 }
 
@@ -1339,10 +1342,12 @@ func IcoPause() *scene.Instance { return Ico("pause", "16", "#f5f5f7") }
 // IcoSVG 从原始 SVG 文本构造矢量图标（用于内置图标集没有的主流图标）。
 // widgets.Icon 的 src 分支会把 currentColor 替换为 color。
 func IcoSVG(svg, size, color string) *scene.Instance {
-	return widgets.Icon(scene.Props{
-		"src":   svg,
-		"size":  size,
-		"color": color,
+	return widgets.Icon(widgets.IconProps{
+		Src:   signal.New(svg),
+		Size:  size,
+		Color: signal.New(color),
+		Name:  signal.New(""),
+		Tone:  signal.New(""),
 	})
 }
 
