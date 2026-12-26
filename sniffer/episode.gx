@@ -48,6 +48,7 @@ pub func ExtractEpisodes(htmlText, baseURL string) []Episode {
 		base = &url.URL{}
 	}
 	seen := map[string]Episode{}
+	order := []string{} // 首次插入顺序（跨线路去重时保先出现者）
 
 	// addCandidate 支持增强来源显式指定集数（forcedIdx>0），否则从标题/URL 推断。
 	addCandidate := func(rawURL, title string, forcedIdx int) {
@@ -86,6 +87,7 @@ pub func ExtractEpisodes(htmlText, baseURL string) []Episode {
 			return
 		}
 		seen[abs] = Episode{Title: name, URL: abs, Index: idx, IsDirect: isDirect, Format: fmtName}
+		order = append(order, abs)
 	}
 	add := func(rawURL, title string) {
 		addCandidate(rawURL, title, 0)
@@ -104,9 +106,17 @@ pub func ExtractEpisodes(htmlText, baseURL string) []Episode {
 		addCandidate(c.url, c.title, c.forcedIdx)
 	}
 
-	out := make([]Episode, 0, len(seen))
-	for _, e := range seen {
-		out = append(out, e)
+	out := make([]Episode, 0, len(order))
+	// 主导模板过滤 + 跨线路去重：真实剧集页共享同一 URL 结构（/play/S/E.html，
+	// S 是线路、E 是集数），推荐区/广告等散落链接各成孤组。保留主导结构组
+	//（≥4 且 ≥ 2×次大）后，同集数跨线路只保留先出现的一个（线路 1 在 DOM
+	// 里通常最先出现）。
+	applyDominantTemplateFilter(seen)
+	dedupeByIndex(seen, order)
+	for _, u := range order {
+		if e, ok := seen[u]; ok {
+			out = append(out, e)
+		}
 	}
 	sort.SliceStable(out, func(i, j int) bool {
 		if out[i].Index != out[j].Index {
@@ -115,6 +125,136 @@ pub func ExtractEpisodes(htmlText, baseURL string) []Episode {
 		return out[i].URL < out[j].URL
 	})
 	return out
+}
+
+// trailingNumRe 匹配路径末段里最后一串数字（连同其后缀），用于构造 URL 模板。
+var trailingNumRe = regexp.MustCompile(`(\d+)([^0-9]*)$`)
+
+// urlTemplate 提取 URL 结构模板：纯数字路径段与末段尾串数字都替换为 <n>。
+// /play/1/12.html、/play/3/45.html → /play/<n>/<n>.html（maccms 多线路同
+// 结构归一组）；哈希 id 1c18e...670.html 只换尾串数字，不同 id 前缀不同、
+// 仍是不同模板，不会被误并。
+func urlTemplate(abs string) string {
+	u, err := url.Parse(abs)
+	if err != nil {
+		return abs
+	}
+	parts := strings.Split(u.Path, "/")
+	for i, p := range parts {
+		if p == "" {
+			continue
+		}
+		if _, e := strconv.Atoi(p); e == nil {
+			parts[i] = "<n>"
+			continue
+		}
+		if i == len(parts)-1 {
+			parts[i] = trailingNumRe.ReplaceAllString(p, "<n>$2")
+		}
+	}
+	u.Path = strings.Join(parts, "/")
+	u.RawQuery, u.Fragment = "", ""
+	return u.String()
+}
+
+// applyDominantTemplateFilter 就地剔除非主导模板的剧集页候选（直链保留）。
+// 详见 ExtractEpisodes 内注释。
+func applyDominantTemplateFilter(seen map[string]Episode) {
+	tplOf := map[string]string{}
+	sizes := map[string]int{}
+	for u, e := range seen {
+		if e.IsDirect {
+			continue
+		}
+		tpl := urlTemplate(u)
+		tplOf[u] = tpl
+		sizes[tpl]++
+	}
+	best, second := "", 0
+	for tpl, n := range sizes {
+		if n > sizes[best] {
+			second = sizes[best]
+			best = tpl
+			continue
+		}
+		if n > second {
+			second = n
+		}
+	}
+	if sizes[best] < 4 || sizes[best] < 2*second {
+		return
+	}
+	for u, tpl := range tplOf {
+		if tpl != best {
+			delete(seen, u)
+		}
+	}
+}
+
+// lineOf 取 URL 的「线路前缀」：去掉路径末尾的序号串。
+// /play/2/12.html → /play/2/.html；同一线路的各集共享同一前缀。
+func lineOf(abs string) string {
+	u, err := url.Parse(abs)
+	if err != nil {
+		return abs
+	}
+	u.Path = trailingNumRe.ReplaceAllString(u.Path, "$2")
+	u.RawQuery, u.Fragment = "", ""
+	return u.String()
+}
+
+// dedupeByIndex 同集数跨线路只保留一个，并保证整张列表落在同一线路上：
+//  1. 选主导线路——标题可解析出集数的候选最多的线路（平局取先出现者）；
+//  2. 逐集去重：已有归属属于非主导线路而当前候选属于主导线路时替换；
+//     否则「标题规范性」（第N集/EPN 可解析）优先，最后保留先出现者。
+// 「立即播放」这类入口按钮常排在剧集列表前面且指向别的线路，靠规范性
+// 与主导线路双重规则把它挤出去。
+func dedupeByIndex(seen map[string]Episode, order []string) {
+	lineCount := map[string]int{}
+	lineFirst := map[string]int{}
+	for pos, u := range order {
+		e, ok := seen[u]
+		if !ok || e.IsDirect || e.Index <= 0 {
+			continue
+		}
+		if _, okT := episodeNumber(e.Title); okT {
+			line := lineOf(u)
+			if _, seenLine := lineFirst[line]; !seenLine {
+				lineFirst[line] = pos
+			}
+			lineCount[line]++
+		}
+	}
+	bestLine, bestN, bestPos := "", 0, -1
+	for line, n := range lineCount {
+		pos := lineFirst[line]
+		if n > bestN || (n == bestN && (bestPos < 0 || pos < bestPos)) {
+			bestLine, bestN, bestPos = line, n, pos
+		}
+	}
+	claimed := map[int]Episode{}
+	for _, u := range order {
+		e, ok := seen[u]
+		if !ok || e.IsDirect || e.Index <= 0 {
+			continue
+		}
+		if old, dup := claimed[e.Index]; dup {
+			_, oldOK := episodeNumber(old.Title)
+			_, curOK := episodeNumber(e.Title)
+			switch {
+			case bestLine != "" && lineOf(old.URL) != bestLine && lineOf(u) == bestLine:
+				claimed[e.Index] = e
+				delete(seen, old.URL)
+			case !oldOK && curOK:
+				claimed[e.Index] = e
+				delete(seen, old.URL)
+			default:
+				delete(seen, u)
+			}
+			continue
+		}
+		claimed[e.Index] = e
+	}
 }
 
 // episodeNumber 从标题文字里解析集数。中文数字与阿拉伯数字都支持。

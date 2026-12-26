@@ -149,13 +149,17 @@ func candidatesFromInlinePlaylist(htmlText string) []epCandidate {
 }
 
 // indexFromURL 从 URL 路径里推断集数：优先文件名前导序号，其次路径末尾序号。
+// 只认「干净的集数形态」（12.html / ep12 / 12-标题 / 纯数字路径段），拒绝
+// 数字后紧跟字母的混排 token——真实站点（如 maccms）用 1c18e3959c6f... 这类
+// 哈希串当详情页 id，推荐区里每个以数字开头的哈希链接都会被误判成「第1集」，
+// 整个剧集列表被几百条无关链接污染。
 func indexFromURL(raw string) int {
 	path := raw
 	if i := strings.IndexAny(path, "?#"); i >= 0 {
 		path = path[:i]
 	}
 	if i := strings.LastIndexByte(path, '/'); i >= 0 {
-		if n := leadingNumber(path[i+1:]); n > 0 {
+		if n := epFilenameNumber(path[i+1:]); n > 0 {
 			return n
 		}
 	}
@@ -167,6 +171,37 @@ func indexFromURL(raw string) int {
 		}
 	}
 	return 0
+}
+
+// epNameRe 识别 ep12 / EP-12 / episode_3 这类文件名前缀集数（容忍集数后的
+// 子编号尾巴，如 ep12-2）。
+var epNameRe = regexp.MustCompile(`^(?:ep|episode)[-_.]?(\d{1,4})(?:[-_.].*)?$`)
+
+// epFilenameNumber 从路径末段（文件名）推断集数；推断不出返回 0。
+func epFilenameNumber(seg string) int {
+	name := seg
+	if i := strings.LastIndexByte(name, '.'); i > 0 {
+		name = name[:i]
+	}
+	name = strings.ToLower(name)
+	if m := epNameRe.FindStringSubmatch(name); len(m) == 2 {
+		n, _ := strconv.Atoi(m[1])
+		if n > 0 && n <= 9999 {
+			return n
+		}
+		return 0
+	}
+	n := leadingNumber(name)
+	if n <= 0 || n > 9999 {
+		return 0
+	}
+	// 数字后紧跟字母（1c18e395... / 2x4k）不是集数，是混排 id/资源名。
+	if len(name) > len(strconv.Itoa(n)) {
+		if c := name[len(strconv.Itoa(n))]; (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') {
+			return 0
+		}
+	}
+	return n
 }
 
 func leadingNumber(s string) int {

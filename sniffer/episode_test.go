@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 )
@@ -107,5 +108,49 @@ func TestFetchEpisodesWithServer(t *testing.T) {
 	}
 	if len(got) != 2 || got[0].Index != 1 || got[1].Index != 2 {
 		t.Fatalf("结果错误: %+v", got)
+	}
+}
+
+// TestExtractEpisodesDominantLine 回归：maccms 真实站点形态——入口按钮
+//（「立即播放」指向线路 2）排在剧集列表之前，推荐区混入其它动漫详情页；
+// 期望：主导线路锁定（整张列表落在线路 3）、按钮被挤出去、跨线路同集数去重。
+func TestExtractEpisodesDominantLine(t *testing.T) {
+	page := `<a href="/play/2/1.html">立即播放</a>
+<a href="/anime/1c18e3959c6f381579bea670.html">国语/1986国语/1986已完结</a>
+<a href="/play/3/1.html">第01集</a><a href="/play/3/2.html">第02集</a><a href="/play/3/3.html">第03集</a><a href="/play/3/4.html">第04集</a>
+<a href="/play/2/1.html">第01集</a><a href="/play/2/2.html">第02集</a><a href="/play/2/3.html">第03集</a><a href="/play/2/4.html">第04集</a>
+<a href="/play/1/1.html">1集</a><a href="/play/1/2.html">2集</a>`
+	got := ExtractEpisodes(page, "https://s.test/anime/abc123.html")
+	if len(got) != 4 {
+		t.Fatalf("episodes = %d, want 4:\n%+v", len(got), got)
+	}
+	line := ""
+	for i, e := range got {
+		if e.Index != i+1 {
+			t.Errorf("ep%d index = %d", i+1, e.Index)
+		}
+		cur := lineOf(e.URL)
+		if line == "" {
+			line = cur
+		} else if line != cur {
+			t.Errorf("线路混杂: %q vs %q", line, cur)
+		}
+	}
+	if strings.Contains(got[0].Title, "立即播放") {
+		t.Errorf("入口按钮标题泄漏: %q", got[0].Title)
+	}
+}
+
+// TestExtractEpisodesFallbackLine 主导线路缺集时回退其它线路：宁可跨线路
+// 也不缺集。
+func TestExtractEpisodesFallbackLine(t *testing.T) {
+	page := `<a href="/play/3/1.html">第01集</a><a href="/play/3/2.html">第02集</a><a href="/play/3/3.html">第03集</a>
+<a href="/play/2/1.html">第01集</a><a href="/play/2/2.html">第02集</a><a href="/play/2/3.html">第03集</a><a href="/play/2/4.html">第04集</a>`
+	got := ExtractEpisodes(page, "https://s.test/anime/abc123.html")
+	if len(got) != 4 {
+		t.Fatalf("episodes = %d, want 4:\n%+v", len(got), got)
+	}
+	if got[0].Index != 1 || got[3].Index != 4 {
+		t.Errorf("集数异常: %+v", got)
 	}
 }

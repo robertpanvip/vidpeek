@@ -79,3 +79,27 @@ func TestExtractEpisodesMergedDedup(t *testing.T) {
 		t.Fatalf("去重后应 2 集, got %d: %+v", len(got), got)
 	}
 }
+
+// TestIndexFromURLRejectsHashID 回归：maccms 详情页用数字开头的哈希串当 id
+// （如 omofuna /anime/1c18e3959c6f381579bea670.html），推荐区里每个这种链接
+// 都被误判成「第1集」，585 条候选污染整张剧集列表。
+func TestIndexFromURLRejectsHashID(t *testing.T) {
+	cases := []struct {
+		url  string
+		want int
+	}{
+		{"https://s.test/anime/1c18e3959c6f381579bea670.html", 0}, // 哈希 id
+		{"https://s.test/anime/2x4k/index.html", 0},               // 数字后跟字母
+		{"https://s.test/anime/4d99d345ec44951e827d6ea1.html", 0}, // 哈希 id
+		{"https://s.test/anime/4d99d345ec44951e827d6ea1/play/3/1.html", 1},
+		{"https://s.test/anime/4d99d345ec44951e827d6ea1/play/3/114.html", 114},
+		{"https://s.test/play/12.html", 12},
+		{"https://s.test/ep12.html", 12},
+		{"https://s.test/v/2024/07.mp4", 7}, // 纯数字路径段兜底
+	}
+	for _, c := range cases {
+		if got := indexFromURL(c.url); got != c.want {
+			t.Errorf("indexFromURL(%s) = %d, want %d", c.url, got, c.want)
+		}
+	}
+}
