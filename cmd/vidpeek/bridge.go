@@ -1749,10 +1749,15 @@ func Launch(build func() any) {
 
 // startVideoProgressLoop 常驻轮询 video 节点的实时播放状态，回投 playTime/playDuration。
 // video 节点是运行时按 videoSrc 条件创建的，故每次循环都重新查找其 NodeID。
+// 同时做播放中缓冲检测：playing 且进度停滞超过阈值（未到片尾）→ buffering(true)，
+// 画面恢复前进立即复位——拖 seek 后解码重建、预取跟不上的卡顿都有中央缓冲胶囊反馈。
 func startVideoProgressLoop(a *app.App, win *rb.Window) {
 	go func() {
 		ticker := time.NewTicker(200 * time.Millisecond)
 		defer ticker.Stop()
+		var lastSec float64
+		var stallSince time.Time
+		var lastBuf bool
 		for range ticker.C {
 			if a == nil || a.Instance() == nil || win == nil {
 				continue
@@ -1762,6 +1767,10 @@ func startVideoProgressLoop(a *app.App, win *rb.Window) {
 				_ = signal.Safe(func() {
 					playTime(0)
 					playDuration(0)
+					if lastBuf {
+						lastBuf = false
+						buffering(false)
+					}
 				})
 				continue
 			}
@@ -1771,9 +1780,31 @@ func startVideoProgressLoop(a *app.App, win *rb.Window) {
 		}
 		gPlaySec.Store(st.CurrentTime) // 供变速锚定当前进度（避免切倍速跳回开头）
 		checkPlayWatchdog(true, st.Duration)
+		// ---- 播放中缓冲检测 ----
+		// 前进判定留 20ms 容差（200ms 轮询粒度 + 解码抖动）；片尾 0.5s 内的
+		// 停滞是正常等 EOS，不算缓冲；暂停（playing=false）恒不复位也恒不亮。
+		buf := false
+		advancing := st.CurrentTime > lastSec+0.02
+		lastSec = st.CurrentTime
+		if playing() && st.Duration > 0 && st.CurrentTime < st.Duration-0.5 {
+			if !advancing {
+				if stallSince.IsZero() {
+					stallSince = time.Now()
+				}
+				buf = time.Since(stallSince) >= 800*time.Millisecond
+			} else {
+				stallSince = time.Time{}
+			}
+		} else {
+			stallSince = time.Time{}
+		}
 		_ = signal.Safe(func() {
 			playTime(st.CurrentTime)
 			playDuration(st.Duration)
+			if buf != lastBuf {
+				lastBuf = buf
+				buffering(buf) // 只在状态翻转时投递，避免 200ms 一次的无谓重建
+			}
 		})
 		}
 	}()
