@@ -15,6 +15,7 @@ import (
 	"io"
 	"math/rand"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -36,6 +37,7 @@ func TestRangeBufferConcurrentRandomReads(t *testing.T) {
 	const readsPerReader = 120
 	var wg sync.WaitGroup
 	errCh := make(chan error, readers*readsPerReader)
+	var peakMem atomic.Int64 // 运行期峰值常驻内存（评审建议：峰值有界才算真有界）
 
 	for g := 0; g < readers; g++ {
 		wg.Add(1)
@@ -72,6 +74,14 @@ func TestRangeBufferConcurrentRandomReads(t *testing.T) {
 					errCh <- io.ErrShortWrite
 					return
 				}
+				// 峰值采样：MemCached 内部持锁，并发安全。
+				for {
+					cur := peakMem.Load()
+					mem := rb.MemCached()
+					if mem <= cur || peakMem.CompareAndSwap(cur, mem) {
+						break
+					}
+				}
 			}
 		}(g)
 	}
@@ -95,5 +105,19 @@ func TestRangeBufferConcurrentRandomReads(t *testing.T) {
 	}
 	if rb.EvictedChunks() == 0 {
 		t.Error("48 块内容 + 小窗口：并发游标下应发生淘汰")
+	}
+
+	// 真实负载指标（评审建议）：峰值内存、重复下载、预取抢占。
+	// 峰值有界才是真有界——结束时小于总量不代表运行期间不膨胀。
+	chunks := int64(len(data)) / chunk
+	downloads := rb.DownloadedChunks()
+	peak := peakMem.Load()
+	t.Logf("负载指标: 峰值内存=%dKB (%.0f%% of 12MB) 累计下载=%d 块 唯一块=%d 重复下载=%d 预取抢占=%d",
+		peak>>10, float64(peak)/float64(len(data))*100, downloads, chunks, downloads-chunks, rb.PreemptCount())
+	if peak >= int64(len(data))*3/4 {
+		t.Errorf("运行期峰值内存应显著小于总大小（淘汰窗口失效）: peak=%d total=%d", peak, len(data))
+	}
+	if downloads < chunks {
+		t.Errorf("唯一块数 %d 应至少全部下载一次，实际累计下载 %d", chunks, downloads)
 	}
 }

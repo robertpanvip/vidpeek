@@ -249,7 +249,15 @@ pub func ParseAsync(raw string) {
 		// 直链（.mp4/.m3u8 等）无需登录态：跳过 Cookie 同步，也不做 Cookie 引导——
 		// 否则「站点需要登录」的提示对直链场景是纯噪音。
 		if _, ok := sniffer.ExtractDirect(raw); ok {
-			_ = signal.safe(func() { cookieMsg("直链播放无需同步 Cookie"); cookieCount(0); cookieHint("") })
+			_ = signal.safe(func() {
+				if !alive() {
+					return // 评审复核：直链分支的 Cookie 回投同样要执行时复检，
+					// 旧解析的提示不得在新解析启动后落地覆盖新状态
+				}
+				cookieMsg("直链播放无需同步 Cookie")
+				cookieCount(0)
+				cookieHint("")
+			})
 		} else {
 			// 先同步本机 Chrome Cookie（本地 SQLite 读取，通常几十毫秒），
 			// 确保后续 sniffer/下载请求都带上登录态；再开始解析。
@@ -391,6 +399,12 @@ pub func ParseAsync(raw string) {
 			parseBy(by)
 			parseMsg(fmt.Sprintf("找到 %d 个视频源", len(entries)))
 			parseHint("")
+			// 历史解析记录：仅「找到视频源」的解析进历史（失败/空结果不记）。
+			histTitle := epTitle
+			if histTitle == "" {
+				histTitle = raw
+			}
+			AddParseHistory(raw, histTitle)
 			// 完成收尾（评审 P1-3）：在 UI 状态实际写入之后再作废本次 seq。
 			parseSeq.CompareAndSwap(seq, seq+1)
 		})
@@ -538,6 +552,9 @@ pub func SelectEpisodeAsync(ep sniffer.Episode, idx int) {
 	// 否则快速连续切集时，旧集的慢解析完成后会覆盖新集（乱序竞态）。
 	token := beginPlayback() // 切集：作废在途播放请求并释放上一集的多段缓冲
 	CancelFetch()    // 切集：取消上一集的全量下载，避免旧任务占带宽/CPU 拖住新集起播
+	// threads 是 signal：必须在 UI 线程读取后传值，后台 goroutine 读 signal
+	// 与 UI 线程的 effect 图操作并发（-race 实锤，threadguard 语义同样禁止）。
+	th := threads()
 	_ = signal.safe(func() {
 		currentEp(idx)
 		epTitle(ep.Title)
@@ -550,6 +567,9 @@ pub func SelectEpisodeAsync(ep sniffer.Episode, idx int) {
 	if ep.IsDirect {
 		raw, format := ep.URL, ep.Format
 		_ = signal.safe(func() {
+			if !playSessionValid(token) {
+				return // 评审复核：直链分支回投同样执行时复检，回调排队期间可能已再次切集
+			}
 			selectedURL(raw)
 			selectedLabel(ep.Title)
 			selectedFmt(strings.ToUpper(format))
@@ -558,7 +578,7 @@ pub func SelectEpisodeAsync(ep sniffer.Episode, idx int) {
 			dlState("done")
 			dlBytes("边下边播")
 		})
-		startPlaybackWithToken(token, raw, format, threads())
+		startPlaybackWithToken(token, raw, format, th)
 		return
 	}
 	go func() {
@@ -598,7 +618,8 @@ pub func SelectEpisodeAsync(ep sniffer.Episode, idx int) {
 		})
 		// 关键：用解析开始前持有的原令牌起播，不重新 beginPlayback
 		//（评审 P1：新令牌会让「慢解析的旧集」反而覆盖「快解析的新集」）。
-		startPlaybackWithToken(token, raw, format, threads())
+		// th 是 UI 线程预读的快照（signal 不得在后台 goroutine 读取）。
+		startPlaybackWithToken(token, raw, format, th)
 	}()
 }
 
@@ -1790,6 +1811,7 @@ pub func Launch(build func() any) {
 	}
 
 	bootMark("go_to_launch", bootT0)
+	LoadParseHistory() // 历史解析记录：启动即从磁盘载入（Render 前写入 signal）
 	handle := app.Use(rb.NewBackend())
 	bootMark("app_use_backend", bootT0)
 	appWin, err := handle.Render(build, app.WindowConfig{
@@ -2676,4 +2698,89 @@ func runOffscreen(build func() any, outDir string) error {
 	_ = os.WriteFile(filepath.Join(outDir, "preview-tree.json"), append(data, '\n'), 0o644)
 	fmt.Printf("offscreen ok: backend=%s nodes=%d png=%s\n", snap.Backend, len(probe.FlattenTree(snap.Tree)), snap.PNGPath)
 	return nil
+}
+
+// ---- 历史解析记录 ----
+// 记录成功解析的页面：本地 JSON 持久化（UserConfigDir/vidpeek/history.json），
+// 按 URL 去重（新记录置顶）、限量 historyMaxItems。点击历史项一键重新解析。
+
+const historyMaxItems = 30
+
+// historyFilePath 历史记录文件路径。GX_HISTORY_FILE 可覆盖（测试注入）；
+// UserConfigDir 不可用时退回临时目录（功能降级为会话内有效，不影响主流程）。
+func historyFilePath() string {
+	if p := os.Getenv("GX_HISTORY_FILE"); p != "" {
+		return p
+	}
+	dir, err := os.UserConfigDir()
+	if err != nil {
+		dir = os.TempDir()
+	}
+	return filepath.Join(dir, "vidpeek", "history.json")
+}
+
+// readHistoryFile 读历史记录；文件缺失/损坏一律返回空列表（历史是增强数据）。
+func readHistoryFile() []HistoryItem {
+	data, err := os.ReadFile(historyFilePath())
+	if err != nil {
+		return []HistoryItem{}
+	}
+	var items []HistoryItem
+	if json.Unmarshal(data, &items) != nil {
+		return []HistoryItem{}
+	}
+	if items == nil {
+		items = []HistoryItem{}
+	}
+	return items
+}
+
+func saveHistoryFile(items []HistoryItem) {
+	p := historyFilePath()
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		return
+	}
+	if data, err := json.Marshal(items); err == nil {
+		_ = os.WriteFile(p, data, 0o644)
+	}
+}
+
+// LoadParseHistory 启动时从磁盘载入历史（Launch 在 Render 前调用）。
+pub func LoadParseHistory() {
+	items := readHistoryFile()
+	_ = signal.safe(func() { historyItems(items) })
+}
+
+// AddParseHistory 记录一次成功解析（UI 回调内调用）：去重置顶、限量、落盘。
+pub func AddParseHistory(url, title string) {
+	if url == "" {
+		return
+	}
+	items := readHistoryFile()
+	out := make([]HistoryItem, 0, historyMaxItems)
+	out = append(out, HistoryItem{URL: url, Title: title, Time: time.Now().Unix()})
+	for _, it := range items {
+		if it.URL == url || len(out) >= historyMaxItems {
+			continue // 去重：旧位置移除，新记录已置顶
+		}
+		out = append(out, it)
+	}
+	saveHistoryFile(out)
+	_ = signal.safe(func() { historyItems(out) })
+}
+
+// ClearParseHistory 清空全部历史（UI「清空」按钮）。
+pub func ClearParseHistory() {
+	saveHistoryFile([]HistoryItem{})
+	_ = signal.safe(func() { historyItems([]HistoryItem{}) })
+}
+
+// HistoryTimeStr 历史项时间展示：当天显示 HH:MM，更早显示 MM-DD HH:MM。
+pub func HistoryTimeStr(ts int64) string {
+	t := time.Unix(ts, 0)
+	now := time.Now()
+	if t.Year() == now.Year() && t.Month() == now.Month() && t.Day() == now.Day() {
+		return t.Format("15:04")
+	}
+	return t.Format("01-02 15:04")
 }

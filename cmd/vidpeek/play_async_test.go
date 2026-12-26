@@ -39,10 +39,21 @@ func TestStartPlayAsyncReturnsImmediately(t *testing.T) {
 	srv := slowRangeServer(8<<20, 400*time.Millisecond)
 	defer srv.Close()
 
-	// 测试环境没有 App UI runtime，signal.Safe 默认拒绝执行；注入同步投递器
-	// 让后台回投的闭包立即兑现（真实 app 里由 UI 事件循环兑现）。
-	old := signal.SetUIPost(signal.SyncPoster)
+	// 队列化 UI 投递器：回投只入队、由测试主 goroutine 执行。旧实现 SyncPoster
+	// 让后台回投在代理 goroutine 上内联执行，与本测试直读 getter 并发（-race 实锤）。
+	q := make(chan func(), 64)
+	old := signal.SetUIPost(func(fn func()) bool { q <- fn; return true })
 	defer signal.SetUIPost(old)
+	drain := func() {
+		for {
+			select {
+			case fn := <-q:
+				fn()
+			default:
+				return
+			}
+		}
+	}
 
 	// 复位信号，避免测试间串扰。
 	videoSrc("")
@@ -62,11 +73,13 @@ func TestStartPlayAsyncReturnsImmediately(t *testing.T) {
 	// 后台就绪后 videoSrc 应被回投（给足超时）。
 	deadline := time.Now().Add(15 * time.Second)
 	for time.Now().Before(deadline) {
+		drain()
 		if videoSrc() != "" {
 			break
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
+	drain()
 	if videoSrc() == "" {
 		t.Fatalf("后台未回投 videoSrc")
 	}

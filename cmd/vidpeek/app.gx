@@ -161,6 +161,36 @@ pub func App(props scene.Props) *scene.Instance {
                     </div>
                 }
 
+                // 历史解析记录：成功解析过的页面在这里一键重解析。
+                // 默认收起（右栏空间紧），有记录才显示整个区块。
+                if len(historyItems) > 0 {
+                    <div height="1" bg={cLine} width="100%"/>
+                    <div flex-direction="row" align-items="center" justify-content="space-between" width="100%">
+                        <div flex-direction="row" align-items="center" gap="6">
+                            {Ico("clock", "12", cText2)}
+                            <SectionLabel text="历史记录"/>
+                            <span color={cText3} font-size="11">{fmt.sprint(len(historyItems))}</span>
+                        </div>
+                        <div flex-direction="row" align-items="center" gap="10">
+                            if historyOpen {
+                                <div gx-role="button" cursor="pointer" onClick={ClearParseHistory} flex-direction="row" align-items="center" gap="3">
+                                    {Ico("trash", "11", cText3)}
+                                    <span color={cText3} font-size="11">清空</span>
+                                </div>
+                            }
+                            <div gx-role="button" cursor="pointer" onClick={toggleHistory} flex-direction="row" align-items="center" gap="3">
+                                {Ico(PickStr(historyOpen, "chevron-up", "chevron-down"), "12", cAccent)}
+                                <span color={cAccent} font-size="11" weight="bold">{PickStr(historyOpen, "收起", "展开")}</span>
+                            </div>
+                        </div>
+                    </div>
+                    if historyOpen {
+                        <div height="176" overflow="auto" width="100%" bg="#00000030" border-radius={radSmall} padding="6" flex-direction="column" gap="6">
+                            <For each={historyItems} key={(h HistoryItem) => h.URL}>{(h HistoryItem) => <HistoryRow item={h}/>}</For>
+                        </div>
+                    }
+                }
+
                 <div height="1" bg={cLine} width="100%"/>
 
                 <div flex-direction="row" align-items="center" justify-content="space-between" width="100%">

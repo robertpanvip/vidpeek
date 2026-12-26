@@ -13,10 +13,12 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/robertpanvip/gox-core/runtime/signal"
+	"github.com/robertpanvip/vidpeek/sniffer"
 )
 
 // queueUIPoster 队列化 UI 投递器：signal.safe 的回调只入队，由 drainUntil 在
@@ -80,6 +82,47 @@ func TestStabilityRapidSwitchStaleTokenIgnored(t *testing.T) {
 		t.Fatalf("当前会话起播回投丢失: videoSrc=%q", videoSrc())
 	}
 }
+
+// ---- 1b. 连续切集：真实慢解析/快解析乱序（评审建议补的端到端场景） ----
+
+func TestStabilityRealSlowFastEpisodeParse(t *testing.T) {
+	drainUntil, restore := queueUIPoster(t)
+	defer restore()
+
+	// 集 A 的页面 900ms 后才响应（慢解析），集 B 立即响应（快解析），
+	// 真实走 SelectEpisodeAsync → ParsePage 完整解析链——不是直接构造令牌。
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(r.URL.Path, "slow") {
+			time.Sleep(900 * time.Millisecond)
+		}
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = w.Write([]byte(
+			`<html><body><video src="https://cdn.example` + r.URL.Path + `.m3u8"></video></body></html>`))
+	}))
+	defer srv.Close()
+
+	SelectEpisodeAsync(sniffer.Episode{URL: srv.URL + "/slow-a", Title: "慢集A"}, 0)
+	time.Sleep(80 * time.Millisecond) // A 先启动、正在慢解析
+	SelectEpisodeAsync(sniffer.Episode{URL: srv.URL + "/fast-b", Title: "快集B"}, 1)
+
+	// B 快速完成并起播：selectedURL / videoSrc 应为 B 的视频源。
+	const bURL = "https://cdn.example/fast-b.m3u8"
+	drainUntil(func() bool { return videoSrc() == bURL }, 3*time.Second)
+	if selectedURL() != bURL {
+		t.Fatalf("快集 B 应先完成解析: selectedURL=%q", selectedURL())
+	}
+	if videoSrc() != bURL {
+		t.Fatalf("快集 B 应先起播: videoSrc=%q", videoSrc())
+	}
+
+	// A 的慢解析迟到完成：不得覆盖 B（令牌校验在解析完成后的回投处拦截）。
+	drainUntil(func() bool { return false }, 1500*time.Millisecond) // 等 A 真正跑完
+	if selectedURL() != bURL || videoSrc() != bURL {
+		t.Fatalf("慢集 A 迟到结果覆盖了快集 B: selectedURL=%q videoSrc=%q", selectedURL(), videoSrc())
+	}
+}
+
+
 
 // ---- 2. 慢 CDN：起播看门狗 ----
 

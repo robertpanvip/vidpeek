@@ -12,6 +12,11 @@ export GOSUMDB=sum.golang.org
 export GOWORK=off
 export CGO_ENABLED=1
 export GOFLAGS="${GOFLAGS:--mod=mod}"
+# 测试进程无 UI runtime：禁用 widgets 光标闪烁 ticker（GX_TEST_NO_BLINK，
+# gox-core widgets.init 读取）。否则 ticker 每 530ms 在自己的 goroutine 内联写
+# blinkOn 并驱动 effect 图，与测试主 goroutine 的信号操作并发——-race 报数据
+# 竞争、非 race 下偶发 fatal error: concurrent map writes。
+export GX_TEST_NO_BLINK=1
 
 SRC=cmd/vidpeek
 GXDIST=gxdist

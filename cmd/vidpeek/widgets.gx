@@ -148,3 +148,17 @@ pub func LoadingOrb(props scene.Props) *scene.Instance {
         </div>
     </div>
 }
+
+// HistoryRow 历史解析记录行：标题 + URL 摘要 + 时间，点击一键重新解析。
+pub func HistoryRow(props scene.Props) *scene.Instance {
+    let h = scene.get[HistoryItem](props, "item")()
+    let title = PickStr(h.Title != "", h.Title, h.URL)
+    return <div gx-role="button" cursor="pointer" onClick={() => useHistory(h)} testid="historyrow" bg={cSurface} border={cLine} border-width="1" border-radius={radSmall} corner-style={cornerStyle} padding="8 10" flex-direction="row" align-items="center" gap="8" width="100%">
+        {Ico("clock", "13", cText3)}
+        <div flex-direction="column" gap="2" width="100%">
+            <span color={cText} font-size="12" weight="bold" overflow="hidden" white-space="nowrap">{title}</span>
+            <span color={cText3} font-size="10" overflow="hidden" white-space="nowrap">{h.URL}</span>
+        </div>
+        <span color={cText3} font-size="10">{HistoryTimeStr(h.Time)}</span>
+    </div>
+}

@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -98,13 +99,14 @@ func TestFetchDASHGlobalCookie(t *testing.T) {
 	  <Representation id="1" bandwidth="1000"><BaseURL>v/</BaseURL>
 	    <SegmentTemplate media="s-$Number$.m4s" initialization="init.mp4" startNumber="1" duration="2000" timescale="1000"/>
 	  </Representation></AdaptationSet></Period></MPD>`
-	hit := false
+	// hit 由多个 HTTP handler goroutine 并发写：必须用原子量（-race 实锤修复）。
+	var hit atomic.Bool
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Cookie") != "dash=required" {
 			w.WriteHeader(http.StatusUnauthorized)
 			return
 		}
-		hit = true
+		hit.Store(true)
 		if strings.HasSuffix(r.URL.Path, ".mpd") {
 			_, _ = fmt.Fprint(w, mpd)
 			return
@@ -128,7 +130,7 @@ func TestFetchDASHGlobalCookie(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("超时")
 	}
-	if !hit {
+	if !hit.Load() {
 		t.Fatal("全局 Cookie 未贯通到 DASH 请求")
 	}
 }

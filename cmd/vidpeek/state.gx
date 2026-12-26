@@ -72,6 +72,17 @@ sig aiProgress = 0
 sig aiMsg = ""
 sig aiDevice = ""
 
+// ---- 历史解析记录 ----
+// 最近解析成功的页面：URL/标题/时间。本地 JSON 持久化（去重、限量），
+// 点击历史项一键重新解析；historyOpen 控制右栏历史面板展开/收起。
+pub type HistoryItem struct {
+    pub URL   string
+    pub Title string
+    pub Time  int64 // Unix 秒
+}
+sig historyItems = []HistoryItem{}
+sig historyOpen = false
+
 // ---- 配色 / 字号令牌（Apple 2025+ 深色语义）----
 const cBg = "#0b0b0d"
 const cPanel = "#161618"

@@ -67,12 +67,33 @@ func TestEpisodesInsideScrollableRightPanel(t *testing.T) {
 		t.Fatalf("滚动容器内按钮数 %d < 剧集数 131，剧集可能不在滚动容器内", buttons)
 	}
 	t.Logf("overflow:auto 容器数=%d，容器内按钮数=%d", len(scrollNodes), buttons)
+
+	// 收尾：清空剧集全局态。App 渲染留下的 <For> 结构 effect 会订阅 episodes，
+	// 131 个 chip 的响应式订阅若不清空，后续任何测试的 signal 写入都会驱动
+	// 它们重算——多 goroutine 下是 fatal: concurrent map writes 的温床。
+	episodes(make([]sniffer.Episode, 0))
+	currentEp(0)
+	candidates([]sniffer.Entry{})
 }
 
 func TestStartEpisodePlaybackSetsVideoSrc(t *testing.T) {
-	// 测试环境无 UI runtime：注入同步投递器，让 signal.Safe 立即执行。
-	old := signal.SetUIPost(signal.SyncPoster)
+	// 队列化 UI 投递器：回投只入队、由测试主 goroutine 执行。旧实现 SyncPoster
+	// 让回投在起播 goroutine 上内联执行——与本测试主 goroutine 及全局响应式
+	// 图（此前 App 渲染留下的 131 个剧集 chip effect）并发，-race 实锤
+	// 数据竞争，非 race 下还会间歇性 fatal error: concurrent map writes。
+	q := make(chan func(), 64)
+	old := signal.SetUIPost(func(fn func()) bool { q <- fn; return true })
 	defer signal.SetUIPost(old)
+	drain := func() {
+		for {
+			select {
+			case fn := <-q:
+				fn()
+			default:
+				return
+			}
+		}
+	}
 
 	// 本地服务提供 Range 能力，模拟直链；验证切集后立即回投 videoSrc + playing。
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -88,20 +109,21 @@ func TestStartEpisodePlaybackSetsVideoSrc(t *testing.T) {
 		_, _ = w.Write(data)
 	}))
 	defer srv.Close()
-	if err := signal.Safe(func() {
-		videoSrc("")
-		playing(false)
-	}); err != nil {
-		videoSrc("")
-		playing(false)
-	}
+	drain()
+	videoSrc("")
+	playing(false)
 	StartEpisodePlayback(srv.URL+"/v.mp4", "mp4", 2)
 	deadline := time.Now().Add(6 * time.Second)
 	for time.Now().Before(deadline) {
+		drain()
 		src := videoSrc()
 		pl := playing()
 		if src != "" && pl {
 			t.Logf("切集即时起播 OK: src=%s playing=%v", src, pl)
+			// 收尾：清空剧集全局态，避免 131 个 chip 的响应式订阅在后续
+			// 测试的每次 signal 写入时被重复驱动（并发效应图的竞态温床）。
+			episodes(make([]sniffer.Episode, 0))
+			currentEp(0)
 			return
 		}
 		time.Sleep(50 * time.Millisecond)

@@ -239,3 +239,13 @@ func toggleAIUpscale() {
 }
 
 func setThreads(n int) { threads = n }
+
+// useHistory 点击历史解析记录：回填地址并立即解析（沿用 doParse 的完整链路）。
+pub func useHistory(h HistoryItem) {
+    if parsing { return }
+    pageURL = h.URL
+    doParse()
+}
+
+// toggleHistory 展开/收起右栏历史面板。
+func toggleHistory() { historyOpen = !historyOpen }

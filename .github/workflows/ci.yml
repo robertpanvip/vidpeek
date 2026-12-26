@@ -23,7 +23,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: robertpanvip/gox-core
-          ref: v0.6.19
+          ref: v0.6.20
           path: gox-core
 
       - name: Checkout gox-backend
@@ -91,7 +91,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: robertpanvip/gox-core
-          ref: v0.6.19
+          ref: v0.6.20
           path: gox-core
 
       - name: Checkout gox-backend

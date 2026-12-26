@@ -75,14 +75,26 @@ func browserSniff(pageURL string, opts Options) []Entry {
 		}
 		wsURL = out.url
 	case <-launchCtx.Done():
-		// 启动超时：后台接收（大概率仍会成功返回），连通后立刻关闭清理进程。
+		// 评审复核：启动超时必须主动清理——Launch() 可能已拉起浏览器进程。
+		// 立即 Kill（进程未起时是 no-op，已起则终止并删除临时用户目录）。
+		l.Kill()
+		// 清理兜底 goroutine 全程有界：Launch 迟迟不返回时最多再等 5s；
+		// 清理用的 Connect 也挂 5s deadline，绝不无限阻塞。
 		go func() {
-			if out := <-launchCh; out.err == nil {
-				b := rod.New().ControlURL(out.url)
-				if b.Connect() == nil {
-					_ = b.Close()
+			select {
+			case out := <-launchCh:
+				if out.err == nil {
+					bctx, bcancel := context.WithTimeout(context.Background(), 5*time.Second)
+					b := rod.New().ControlURL(out.url).Context(bctx)
+					if b.Connect() == nil {
+						_ = b.Close()
+					}
+					bcancel()
 				}
+			case <-time.After(5 * time.Second):
+				// Launch 最终都没返回：放弃接管，下方 Kill 兜底清理。
 			}
+			l.Kill() // 无论结果如何，确保进程与临时用户目录被清理
 		}()
 		return nil
 	}

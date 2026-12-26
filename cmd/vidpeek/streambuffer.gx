@@ -198,6 +198,10 @@ pub type RangeBuffer struct {
 	evicted   int64 // 累计淘汰块数（测试与观测用）
 	keepBehind int
 
+	// 真实负载观测指标（评审建议：量化并发 ReaderAt 下预取抢占/重复下载）。
+	downloads int64 // 累计完成的块下载次数（同一块可因淘汰后重读而 >1）
+	preempts  int64 // 累计预取抢占次数（播放任务取消慢预取块）
+
 	// 无 Range 降级：单连接顺序流式缓冲。
 	seqBuf     *bytes.Buffer
 	seqDone    bool
@@ -362,6 +366,22 @@ pub func (b *RangeBuffer) MemCached() int64 {
 	return b.memCached
 }
 
+// DownloadedChunks 返回累计完成的块下载次数（真实负载观测，评审建议）。
+// 同一块因淘汰后重读会再次计数：downloads - len(chunks) ≈ 重复下载量。
+pub func (b *RangeBuffer) DownloadedChunks() int64 {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.downloads
+}
+
+// PreemptCount 返回累计预取抢占次数（真实负载观测，评审建议）：
+// 并发 ReaderAt 游标互踩导致播放任务取消慢预取块的频率。
+pub func (b *RangeBuffer) PreemptCount() int64 {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.preempts
+}
+
 // EvictedChunks 返回累计淘汰的块数（测试观测用）。
 pub func (b *RangeBuffer) EvictedChunks() int64 {
 	b.mu.Lock()
@@ -466,6 +486,7 @@ func (b *RangeBuffer) preemptForPlayback(playIdx int) {
 	}
 	// 取消被选中的慢预取块；worker 会识别序号变化并回滚该块。
 	if cancel := b.loading[victim]; cancel != nil {
+		b.preempts++ // 真实负载指标：并发游标下抢占频率越高，预取越不稳
 		cancel()
 	}
 }
@@ -547,6 +568,7 @@ func (b *RangeBuffer) worker() {
 		} else {
 			b.buffered += int64(len(data))
 			b.memCached += int64(len(data))
+			b.downloads++ // 真实负载指标：同一块淘汰后重读会再次计数
 			cc.state = chunkReady
 			cc.data = data
 			cc.err = nil
