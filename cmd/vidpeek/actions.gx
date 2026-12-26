@@ -27,6 +27,7 @@ func doParse() {
     currentEp = 0
     cookieCount = 0
     cookieMsg = "正在从 Chrome 同步站点 Cookie…"
+    cookieHint = ""
     // Cookie 同步、视频源、剧集列表、页面剧名全部在 ParseAsync 内一次抓取完成，
     // 避免对同一 URL 发起三次重复请求（解析等待久的主因）。
     ParseAsync(raw)
@@ -41,6 +42,7 @@ func doSyncCookie() {
         return
     }
     cookieMsg = "正在从 Chrome 同步站点 Cookie…"
+    cookieHint = ""
     SyncChromeCookiesAsync(raw)
 }
 

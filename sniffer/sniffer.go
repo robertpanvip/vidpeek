@@ -35,6 +35,7 @@ type Options struct {
 	Header    map[string]string  // 附加请求头
 	Client    *http.Client       // 自定义 client，nil 用默认
 	Browser   bool               // 是否启用内嵌浏览器兜底（Windows 用系统 WebView2，其它平台降级为无）
+	OnStage   func(stage string) // 解析阶段回调（可选）：抓取页面/分析页面/浏览器渲染，供 UI 显示分段进度
 }
 
 // 视频文件扩展名 → 规范格式名。

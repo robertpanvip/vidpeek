@@ -63,8 +63,9 @@ func ParsePage(pageURL string) ([]sniffer.Entry, error) {
 }
 
 // ParsePageTraced 与 ParsePage 相同，但返回命中追踪（供 UI 展示用哪种方式解析）。
-func ParsePageTraced(pageURL string) (sniffer.ParseResult, error) {
-	return sniffer.FetchWithTrace(pageURL, sniffer.Options{Timeout: 12 * time.Second, Browser: true})
+// onStage 非空时回调整个解析链的阶段切换（供 UI 显示分段进度），可为 nil。
+func ParsePageTraced(pageURL string, onStage func(string)) (sniffer.ParseResult, error) {
+	return sniffer.FetchWithTrace(pageURL, sniffer.Options{Timeout: 12 * time.Second, Browser: true, OnStage: onStage})
 }
 
 // classifyParseError 把 sniffer 的原始错误归类成（标题, 建议）供 UI 错误卡片展示。
@@ -123,12 +124,48 @@ func SyncChromeCookiesAsync(raw string) {
 		_ = signal.Safe(func() {
 			cookieMsg(msg)
 			cookieCount(res.Count)
+			cookieHint(classifyCookieIssue(err, res))
 		})
 	}()
 }
 
 // EmptyWarnings 供 GX 声明 sig 的空切片初值（预留给 Cookie 警告展示）。
 func EmptyWarnings() []string { return []string{} }
+
+// classifyCookieIssue 把 Cookie 同步结果归为可操作引导文案；一切正常返回空。
+// 覆盖四类高频问题：站点未登录 / Chrome 正在运行导致数据库锁 / App-Bound v20 加密 /
+// 本机无 Chrome 数据目录。建议里始终给出不依赖 Cookie 的退路（直链/浏览器兜底）。
+func classifyCookieIssue(err error, res sniffer.ChromeCookieResult) string {
+	if err != nil {
+		msg := err.Error()
+		switch {
+		case strings.Contains(msg, "正在使用") || strings.Contains(msg, "locked") || strings.Contains(msg, "database is locked"):
+			return "Chrome 正在运行，Cookie 数据库被锁定。完全退出 Chrome（含后台进程）后重试，或直接粘贴视频直链"
+		case strings.Contains(msg, "提取域名"):
+			return "粘贴的地址无法识别站点域名。检查网址拼写，或直接粘贴 .mp4/.m3u8 视频直链"
+		default:
+			return "Cookie 同步失败不影响基本解析。重试一次，或直接粘贴视频直链"
+		}
+	}
+	if res.Count > 0 {
+		return ""
+	}
+	for _, w := range res.Warnings {
+		switch {
+		case strings.Contains(w, "App-Bound") || strings.Contains(w, "app-bound"):
+			return "新版本 Chrome 的加密无法本地解密。在系统浏览器登录站点后用普通解析即可（浏览器兜底自带登录态），或直接粘贴视频直链"
+		case strings.Contains(w, "没有该站点的可用 Cookie"):
+			return "该站点需要登录才有视频源。先在浏览器登录后再解析，或直接粘贴视频直链"
+		case strings.Contains(w, "未在本机找到"):
+			return "本机没有检测到 Chrome/Edge。不装也能用：直接粘贴视频直链，或解析后用浏览器兜底"
+		}
+	}
+	if len(res.Warnings) > 0 {
+		return "Cookie 未同步：" + res.Warnings[0] + "。仍可直接粘贴视频直链解析"
+	}
+	// 0 个 Cookie 且无明确警告：站点大概率无需登录或 Cookie 已过期，给通用退路。
+	return "本机没有同步到该站点的 Cookie（未登录或已过期）。仍可直接解析，或粘贴视频直链"
+}
 
 // ParseTitleAsync 抓页面提取剧名（电视剧/视频名称），异步回投 mediaTitle signal。
 // 保留给 GX/测试单独调用；正常解析流程已由 ParseAsync 复用同一份 HTML 提取剧名，
@@ -169,6 +206,8 @@ func ParseAsync(raw string) {
 	parseErr("")
 	parseHint("")
 	parseBy("")
+	parseStage("")
+	parseElapsed(0)
 	// alive 判断本次解析是否仍是最新的一次；旧结果/超时后的迟到回投一律丢弃。
 	alive := func() bool { return parseSeq.Load() == seq }
 	// watchdog：整条解析链路的硬超时，覆盖串行策略最坏耗时（HTTP 12s + 浏览器 40s）。
@@ -187,34 +226,63 @@ func ParseAsync(raw string) {
 		})
 	})
 	go func() {
-		// 先同步本机 Chrome Cookie（本地 SQLite 读取，通常几十毫秒），
-		// 确保后续 sniffer/下载请求都带上登录态；再开始解析。
-		cookieResult, cookieErr := sniffer.SyncChromeCookies(raw)
-		if !alive() {
-			return
-		}
-		cookieMsgText := ""
-		if cookieErr != nil {
-			cookieMsgText = "Cookie 同步失败：" + cookieErr.Error()
+		// 直链（.mp4/.m3u8 等）无需登录态：跳过 Cookie 同步，也不做 Cookie 引导——
+		// 否则「站点需要登录」的提示对直链场景是纯噪音。
+		if _, ok := sniffer.ExtractDirect(raw); ok {
+			_ = signal.Safe(func() { cookieMsg("直链播放无需同步 Cookie"); cookieCount(0); cookieHint("") })
 		} else {
-			cookieMsgText = fmt.Sprintf("已从 Chrome 同步 %d 个 Cookie（%s）", cookieResult.Count, cookieResult.Domain)
-			if cookieResult.Count == 0 && len(cookieResult.Warnings) > 0 {
-				cookieMsgText = "Chrome Cookie：" + cookieResult.Warnings[0]
-			} else if len(cookieResult.Warnings) > 0 {
-				cookieMsgText += " · " + cookieResult.Warnings[0]
+			// 先同步本机 Chrome Cookie（本地 SQLite 读取，通常几十毫秒），
+			// 确保后续 sniffer/下载请求都带上登录态；再开始解析。
+			cookieResult, cookieErr := sniffer.SyncChromeCookies(raw)
+			if !alive() {
+				return
 			}
+			cookieMsgText := ""
+			if cookieErr != nil {
+				cookieMsgText = "Cookie 同步失败：" + cookieErr.Error()
+			} else {
+				cookieMsgText = fmt.Sprintf("已从 Chrome 同步 %d 个 Cookie（%s）", cookieResult.Count, cookieResult.Domain)
+				if cookieResult.Count == 0 && len(cookieResult.Warnings) > 0 {
+					cookieMsgText = "Chrome Cookie：" + cookieResult.Warnings[0]
+				} else if len(cookieResult.Warnings) > 0 {
+					cookieMsgText += " · " + cookieResult.Warnings[0]
+				}
+			}
+			_ = signal.Safe(func() {
+				cookieMsg(cookieMsgText)
+				cookieCount(cookieResult.Count)
+				cookieHint(classifyCookieIssue(cookieErr, cookieResult))
+			})
 		}
-		_ = signal.Safe(func() {
-			cookieMsg(cookieMsgText)
-			cookieCount(cookieResult.Count)
-		})
 
 		// 阶段进度：让「正在解析」不再是干等一个静态文案。
-		_ = signal.Safe(func() { parseMsg("正在抓取页面…") })
-		result, err := ParsePageTraced(raw)
+		// parseElapsed 每秒回投已耗时秒数，随 parseStage 一起显示在 LoadingOrb 副标题。
+		start := time.Now()
+		ticker := time.NewTicker(time.Second)
+		tickerStop := make(chan struct{})
+		defer func() { close(tickerStop); ticker.Stop() }()
+		go func() {
+			for {
+				select {
+				case <-tickerStop:
+					return
+				case <-ticker.C:
+					if !alive() {
+						return
+					}
+					sec := int(time.Since(start).Seconds())
+					_ = signal.Safe(func() { parseElapsed(sec) })
+				}
+			}
+		}()
+		_ = signal.Safe(func() { parseMsg("正在解析…"); parseElapsed(0) })
+		result, err := ParsePageTraced(raw, func(stage string) {
+			_ = signal.Safe(func() { parseStage(stage) })
+		})
 		if !alive() {
 			return
 		}
+		_ = signal.Safe(func() { parseStage(""); parseElapsed(0) })
 		entries := result.Entries
 
 		// 剧集与剧名复用解析时已抓到的同一份 HTML，避免为它们各抓一遍页面
@@ -491,6 +559,15 @@ func PickStr(cond bool, a, b string) string {
 		return a
 	}
 	return b
+}
+
+// ParseStageSub 解析中的 LoadingOrb 副标题：显示当前阶段与已耗时秒数（如「抓取页面 · 12s」）。
+// 阶段未回投时退回通用文案 msg。start 已耗时由 parseElapsed 信号驱动，解析结束归零不显示。
+func ParseStageSub(stage, elapsedSec string) string {
+	if stage == "" {
+		return "正在解析片源"
+	}
+	return stage + " · " + elapsedSec + "s"
 }
 
 // PlayPercent 返回进度条百分比：有真实播放进度时用它，否则回退快取进度。

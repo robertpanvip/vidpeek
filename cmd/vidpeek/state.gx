@@ -17,6 +17,10 @@ sig selectedFmt = ""
 sig parsing = false
 sig parseMsg = ""
 sig parseErr = ""
+// 解析分段进度：当前阶段名（同步 Cookie/抓取页面/分析页面/浏览器渲染）与已耗时秒数。
+// parsing=true 时显示在 LoadingOrb 副标题，让长解析不再是一句静态文案干等。
+sig parseStage = ""
+sig parseElapsed = 0
 // 解析失败/空结果的操作建议（错误卡片正文）：失败时与 parseErr 同屏，
 // 成功时为空。由 bridge.classifyParseError / ParseAsync 空结果路径回投。
 sig parseHint = ""
@@ -50,6 +54,8 @@ sig mediaTitle = ""
 // 本机 Chrome Cookie 自动同步状态
 sig cookieMsg = ""
 sig cookieCount = 0
+// Cookie 问题引导：同步失败/0 个 Cookie 时给出可操作建议（非空显示在侧栏状态行下）。
+sig cookieHint = ""
 // 当前源格式（决定走普通下载还是 HLS 合并）
 sig cacheKind = "mp4"
 // 窗口逻辑尺寸（bridge 轮询真实窗口，全屏/缩放时驱动 video 自适应）

@@ -24,6 +24,18 @@ pub func App(props scene.Props) *scene.Instance {
             parseMsg = "未发现可下载的视频"
             parseHint = noResultHint
             cookieMsg = "已从 Chrome 同步 5 个 Cookie（example.com）"
+        } else if scenario == "cookie_issue" {
+            // Cookie 问题截图：橙色引导块（App-Bound 加密场景）
+            cookieMsg = "Chrome Cookie：检测到 Chrome 127+ App-Bound 加密(v20)，已跳过"
+            cookieHint = "新版本 Chrome 的加密无法本地解密。在系统浏览器登录站点后用普通解析即可（浏览器兜底自带登录态），或直接粘贴视频直链"
+            let demo = DemoEntries()
+            candidates = demo
+            parseMsg = fmt.sprint(len(demo), " 个片源")
+        } else if scenario == "parsing_stage" {
+            // 分段进度截图：LoadingOrb 显示阶段与耗时
+            parsing = true
+            parseStage = "抓取页面"
+            parseElapsed = 7
         } else {
             let demo = DemoEntries()
             candidates = demo
@@ -136,6 +148,18 @@ pub func App(props scene.Props) *scene.Instance {
                     {Ico("lock", "12", PickStr(cookieCount > 0, cGreen, cText3))}
                     <span color={PickStr(cookieCount > 0, cGreen, cText3)} font-size="10" overflow="hidden" white-space="nowrap">{cookieMsg}</span>
                 </div>
+
+                // Cookie 问题引导：同步失败/需要登录/加密无法解密时，在状态行下给一小块
+                // 橙色可操作建议（与解析失败的大卡片区分——这里只关乎登录态，不是致命错误）。
+                if cookieHint != "" {
+                    <div bg="#f5a52414" border="#f5a52455" border-width="1" border-radius="10" padding="8 10" width="100%" flex-direction="column" gap="5">
+                        <div flex-direction="row" align-items="center" gap="6">
+                            {Ico("info", "12", "#f5a524")}
+                            <span color="#f5a524" font-size="10" weight="bold">Cookie 提示</span>
+                        </div>
+                        <span color="#e8c891" font-size="10" overflow="hidden">{cookieHint}</span>
+                    </div>
+                }
 
                 <div height="1" bg={cLine} width="100%"/>
 

@@ -167,6 +167,12 @@ func fetchWithResolvers(pageURL string, opts Options, resolvers []resolver) (Par
 	}
 
 	res := ParseResult{}
+	stage := func(s string) {
+		if opts.OnStage != nil {
+			opts.OnStage(s)
+		}
+	}
+	stage("识别链接")
 	var body []byte
 	finalURL := pageURL
 	bodyFetched := false
@@ -182,6 +188,7 @@ func fetchWithResolvers(pageURL string, opts Options, resolvers []resolver) (Par
 				// HTML 抓取已失败，跳过所有依赖 HTML 的策略，把机会留给浏览器兜底。
 				continue
 			}
+			stage("抓取页面")
 			b, fu, err := fetchHTML(pageURL, opts)
 			if err != nil {
 				// 关键修复：HTTP 抓取失败（403/超时/TLS/代理）不代表无解——
@@ -196,6 +203,7 @@ func fetchWithResolvers(pageURL string, opts Options, resolvers []resolver) (Par
 				continue
 			}
 			body, finalURL, bodyFetched = b, fu, true
+			stage("分析页面")
 			// 苹果CMS 详情页（剧集列表页）本身没有播放器，视频地址藏在
 			// 第一集的播放页里。若本页无播放器但有 /play/s/n.html 剧集链接，
 			// 自动跟进第一集，后续策略（尤其 maccms）就能拿到 player_aaaa。
@@ -214,6 +222,11 @@ func fetchWithResolvers(pageURL string, opts Options, resolvers []resolver) (Par
 		}
 
 		entries, detail := r.run(target, body, finalURL, opts)
+		if r.name == "browser" {
+			// 浏览器兜底是整条链里最慢的一步（等 JS ≈6s 起），单独亮出来
+			// 让用户知道没卡死、在换更重的手段。
+			stage("浏览器渲染")
+		}
 		if detail != "" {
 			step.Detail = detail
 		}
