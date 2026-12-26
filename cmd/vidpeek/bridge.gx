@@ -2747,9 +2747,11 @@ func saveHistoryFile(items []HistoryItem) {
 }
 
 // LoadParseHistory 启动时从磁盘载入历史（Launch 在 Render 前调用）。
+// 注意必须直写 signal 而非 signal.safe：此时 UI runtime 尚未启动（或离屏
+// 模式根本没有），Safe 会静默丢弃写入，历史面板永远为空。
 pub func LoadParseHistory() {
 	items := readHistoryFile()
-	_ = signal.safe(func() { historyItems(items) })
+	historyItems(items)
 }
 
 // AddParseHistory 记录一次成功解析（UI 回调内调用）：去重置顶、限量、落盘。
