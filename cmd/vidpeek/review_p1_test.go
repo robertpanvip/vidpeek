@@ -152,9 +152,22 @@ func TestParseWatchdogDoesNotOverwriteSuccess(t *testing.T) {
 	parseWatchdogMs = 120
 	defer func() { parseWatchdogMs = old }()
 
-	// 测试环境无 UI runtime：注入同步投递器，ParseAsync 的 signal.Safe 回投才生效。
-	oldPost := signal.SetUIPost(signal.SyncPoster)
+	// 队列化 UI 投递器：signal.safe 回调只入队，由本测试 goroutine 执行——
+	// 忠实模拟生产的 UI 单线程模型（-race 下后台 goroutine 内联回调与主
+	// goroutine 直读 getter 的并发写读是测试模型失真，不是产品缺陷）。
+	q := make(chan func(), 256)
+	oldPost := signal.SetUIPost(func(fn func()) bool { q <- fn; return true })
 	defer signal.SetUIPost(oldPost)
+	drain := func() {
+		for {
+			select {
+			case fn := <-q:
+				fn()
+			default:
+				return
+			}
+		}
+	}
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/html")
@@ -167,19 +180,24 @@ func TestParseWatchdogDoesNotOverwriteSuccess(t *testing.T) {
 	parseMsg("")
 	ParseAsync(srv.URL)
 	deadline := time.Now().Add(4 * time.Second)
+	success := false
 	for time.Now().Before(deadline) {
+		drain()
 		if !parsing() && parseMsg() != "" && parseMsg() != "正在同步 Cookie…" {
+			success = true
 			break
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
-	if parsing() {
+	drain()
+	if !success {
 		t.Fatalf("解析未在期限内结束: msg=%q err=%q", parseMsg(), parseErr())
 	}
 	if strings.Contains(parseErr(), "超时") {
 		t.Fatalf("解析成功后 watchdog 不得报超时: %q", parseErr())
 	}
 	time.Sleep(300 * time.Millisecond) // 越过 watchdog 时点
+	drain()                            // watchdog 若触发，其回投也在这里落地
 	if strings.Contains(parseErr(), "超时") {
 		t.Fatalf("watchdog 到点后仍覆盖了成功状态: %q", parseErr())
 	}

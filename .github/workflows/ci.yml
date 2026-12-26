@@ -1,0 +1,168 @@
+name: CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  # Linux：GX 守卫 + gox dist 全量转译 + 全量测试 + 并发专项 -race。
+  guard-and-test-linux:
+    runs-on: ubuntu-latest
+    steps:
+      # go.mod 用相对路径 replace 指向 ../gox-core 与 ../gox-backend，三仓并排检出。
+      - name: Checkout vidpeek
+        uses: actions/checkout@v4
+        with:
+          path: vidpeek
+
+      - name: Checkout gox-core
+        uses: actions/checkout@v4
+        with:
+          repository: robertpanvip/gox-core
+          path: gox-core
+
+      - name: Checkout gox-backend
+        uses: actions/checkout@v4
+        with:
+          repository: gox-projects/gox-backend
+          path: gox-backend
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.27'
+
+      - name: Download prebuilt libgxbackend_rust (linux)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p gox-backend/rust/rust/target/release
+          gh release download rust-prebuilt \
+            --repo gox-projects/gox-backend \
+            --pattern 'gxbackend-rust-linux-x86_64.tar.gz' \
+            --output lib.tar.gz
+          tar xzf lib.tar.gz -C gox-backend/rust/rust/target/release/
+          ls -la gox-backend/rust/rust/target/release/libgxbackend_rust.a
+
+      - name: GX source guard
+        run: bash vidpeek/scripts/gx_guard.sh
+
+      - name: gox dist + full test suite
+        run: |
+          cd vidpeek
+          CGO_ENABLED=1 GOFLAGS=-mod=mod ./test.sh
+
+      - name: Mirror freshness check (gxdist vs fresh dist)
+        run: bash vidpeek/scripts/gx_guard.sh --mirror
+
+      - name: Concurrency tests under -race
+        run: |
+          cd vidpeek/gxdist
+          CGO_ENABLED=1 GOFLAGS=-mod=mod go test -race -count=1 \
+            -run 'TestRangeBuffer|TestStability|TestPlaySession|TestParseWatchdog|TestFetchHLS' \
+            ./cmd/vidpeek/
+
+  # Windows：主构建链路（GX 转译 + cgo 链接 + wglcompat DLL + PE 校验）。
+  # 与 release.yml 同链路，但 push/PR 即触发、只出 artifact 不发 Release——
+  # 保证「Windows 能不能编过」在合并前就知道，不用等打 tag。
+  build-windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout vidpeek
+        uses: actions/checkout@v4
+        with:
+          path: vidpeek
+
+      - name: Checkout gox-core
+        uses: actions/checkout@v4
+        with:
+          repository: robertpanvip/gox-core
+          path: gox-core
+
+      - name: Checkout gox-backend
+        uses: actions/checkout@v4
+        with:
+          repository: gox-projects/gox-backend
+          path: gox-backend
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.27'
+
+      - name: Setup mingw-w64 gcc (cgo 外部链接)
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW64
+          update: false
+          release: false
+          install: mingw-w64-x86_64-gcc
+
+      - name: Download prebuilt libgxbackend_rust (windows)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p gox-backend/rust/rust/target/release
+          gh release download rust-prebuilt \
+            --repo gox-projects/gox-backend \
+            --pattern 'gxbackend-rust-windows-x86_64.tar.gz' \
+            --output lib.tar.gz
+          tar xzf lib.tar.gz -C gox-backend/rust/rust/target/release/
+          ls -la gox-backend/rust/rust/target/release/libgxbackend_rust.a
+
+      - name: Build wglcompat forwarding DLL (MSVC)
+        uses: ilammy/msvc-dev-cmd@v1
+
+      - name: Link wglcompat.dll + import lib
+        run: |
+          cat > vidpeek/wglcompat.def <<'EOF'
+          LIBRARY wglcompat.dll
+          EXPORTS
+              ChoosePixelFormat=opengl32.wglChoosePixelFormat
+              DescribePixelFormat=opengl32.wglDescribePixelFormat
+              GetPixelFormat=opengl32.wglGetPixelFormat
+              SetPixelFormat=opengl32.wglSetPixelFormat
+              SwapBuffers=opengl32.wglSwapBuffers
+          EOF
+          VCT="${VCToolsInstallDir%/}"
+          "$VCT/bin/Hostx64/x64/link.exe" -def:vidpeek/wglcompat.def -dll -noentry -machine:x64 -out:vidpeek/wglcompat.dll
+          "$VCT/bin/Hostx64/x64/lib.exe"  -def:vidpeek/wglcompat.def -machine:x64 -out:vidpeek/wglcompat.lib
+
+      - name: Build vidpeek.exe
+        run: |
+          export PATH="/c/msys64/mingw64/bin:$PATH"
+          export CGO_ENABLED=1 GOWORK=off
+          cd vidpeek
+          export CGO_LDFLAGS="-L$(cygpath -m "$PWD") -lwglcompat -lopengl32 -ld3dcompiler_47 -limm32 -ldwmapi -lntdll"
+          bash build.sh
+
+      - name: Verify PE subsystem + resources
+        run: |
+          cd vidpeek
+          python - <<'PY'
+          import struct
+          d = open('dist/vidpeek.exe', 'rb').read()
+          pe = struct.unpack_from('<I', d, 0x3c)[0]
+          nsec = struct.unpack_from('<H', d, pe + 6)[0]
+          optsz = struct.unpack_from('<H', d, pe + 20)[0]
+          sub = struct.unpack_from('<H', d, pe + 0x5c)[0]
+          rsrc = any(
+              d[pe + 24 + optsz + i * 40: pe + 24 + optsz + i * 40 + 8].rstrip(b'\0') == b'.rsrc'
+              for i in range(nsec))
+          assert sub == 3, f'PE subsystem={sub} (expected 3/WINDOWS_GUI)'
+          assert rsrc, 'missing .rsrc section (icon not embedded)'
+          print(f'OK: subsystem=WINDOWS_GUI, icon embedded, size={len(d)}')
+          PY
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: VidPeek-windows-x64-ci
+          path: vidpeek/dist/vidpeek.exe
