@@ -207,6 +207,29 @@ func TestHlsDestFor(t *testing.T) {
 	_ = fmt.Sprintf // 保持 fmt 引用（供日志扩展）
 }
 
+// 评审 P2 回归：分片扩展名不得把 query 串带进本地文件名（Windows 文件名
+// 不允许 ? 等字符），且只接受媒体容器后缀白名单，其余一律回退 .ts。
+func TestSafeSegmentExt(t *testing.T) {
+	cases := []struct {
+		url  string
+		want string
+	}{
+		{"https://cdn.test/v/segment.ts", ".ts"},
+		{"https://cdn.test/v/segment.ts?token=abc&expires=123", ".ts"},      // query 不得泄漏进文件名
+		{"https://cdn.test/v/seg-001.m4s?Expires=x", ".m4s"},                // 白名单后缀
+		{"https://cdn.test/v/video.mp4", ".mp4"},
+		{"https://cdn.test/v/seg", ".ts"},                                   // 无后缀
+		{"https://cdn.test/v/seg.php?id=1", ".ts"},                          // 非媒体后缀回退
+		{"https://cdn.test/v/seg.TS?x=1", ".ts"},                            // 大小写归一
+		{"!!!not-a-url", ".ts"},                                             // 解析失败回退
+	}
+	for _, c := range cases {
+		if got := safeSegmentExt(c.url); got != c.want {
+			t.Errorf("safeSegmentExt(%q) = %q, want %q", c.url, got, c.want)
+		}
+	}
+}
+
 // TestGlobalCookieReachesHLSPlaylist 验证全局 Cookie 贯通到 HLS playlist 请求：
 // 服务器要求 Cookie，否则拒绝；ResolveHLS 应带上全局 Cookie 成功解析。
 func TestGlobalCookieReachesHLSPlaylist(t *testing.T) {

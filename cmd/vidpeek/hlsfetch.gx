@@ -232,11 +232,7 @@ pub func FetchHLSCtx(ctx context.Context, m3u8URL, dest string, threads int, cb 
 	for i := range pl.Segments {
 		u := pl.Segments[i].URI
 		if _, ok := segMap[u]; !ok {
-			ext := filepath.Ext(u)
-			if ext == "" {
-				ext = ".ts"
-			}
-			ref := "seg-" + strconv.Itoa(len(segMap)) + ext
+			ref := "seg-" + strconv.Itoa(len(segMap)) + safeSegmentExt(u)
 			segMap[u] = ref
 			items = append(items, dlItem{u, filepath.Join(tmpDir, ref)})
 		}
@@ -249,7 +245,12 @@ pub func FetchHLSCtx(ctx context.Context, m3u8URL, dest string, threads int, cb 
 	// 固定 worker pool：goroutine 数量 = threads，不再每分片一个 goroutine
 	// （旧实现 semaphore 只限并发不限 goroutine 总数，数万分片列表会创建数万 goroutine）。
 	var done int64
-	var firstErr atomic.Value
+	// 评审 P1：旧实现 atomic.Value 的 Load()==nil/Store() 非原子——两个 worker
+	// 同时失败时都读到 nil 再先后 Store，不同具体错误类型（*url.Error vs
+	// *os.PathError）会让 atomic.Value 直接 panic；同类型则后者覆盖前者。
+	// 改为 sync.Once + error：只记第一个错误，类型无关，且读取无需接口断言。
+	var firstErr error
+	var firstErrOnce sync.Once
 	client := &http.Client{Timeout: 30 * time.Second}
 	jobs := make(chan dlItem)
 	var wg sync.WaitGroup
@@ -263,10 +264,8 @@ pub func FetchHLSCtx(ctx context.Context, m3u8URL, dest string, threads int, cb 
 				}
 				// 按分片目标域过滤凭据：清单里的第三方 CDN 不带源站 Cookie。
 				if err := downloadToFileCtx(ctx, client, it.url, it.localAbs, sniffer.ScopedHeadersFor(it.url, sniffer.GlobalHeaders())); err != nil && ctx.Err() == nil {
-					if firstErr.Load() == nil {
-						firstErr.Store(err)
-					}
-					_ = err
+					e := err
+					firstErrOnce.Do(func() { firstErr = e })
 				}
 				n := atomic.AddInt64(&done, 1)
 				pct := float64(n) / float64(len(items)) * 85 // 下载占 85%，合并占 15%
@@ -290,8 +289,8 @@ pub func FetchHLSCtx(ctx context.Context, m3u8URL, dest string, threads int, cb 
 		emit(FetchProgress{State: "canceled", ErrMsg: "已取消"})
 		return
 	}
-	if e := firstErr.Load(); e != nil {
-		emit(FetchProgress{State: "error", ErrMsg: fmt.Sprintf("分片下载失败: %v", e)})
+	if firstErr != nil {
+		emit(FetchProgress{State: "error", ErrMsg: fmt.Sprintf("分片下载失败: %v", firstErr)})
 		return
 	}
 
@@ -427,6 +426,29 @@ func downloadToFileCtx(ctx context.Context, client *http.Client, rawURL, dest st
 	defer f.Close()
 	_, err = io.Copy(f, resp.Body)
 	return err
+}
+
+// safeSegmentExt 从分片 URL 提取安全的本地文件扩展名（评审 P2）。
+// 旧实现 filepath.Ext 直接作用于完整 URL：带签名参数的分片
+// （…/segment.ts?token=abc）会把 query 一起带进文件名，Windows 文件名
+// 不允许 ? 等字符，导致建文件失败。现在先 url.Parse 只取 Path 的扩展名，
+// 并做媒体容器后缀白名单——不在白名单（或解析失败）一律回退 .ts。
+// 分片本地名只被 ffmpeg 按 playlist 引用读取，后缀白名单 + -allowed_extensions
+// ALL 下不影响解码。
+func safeSegmentExt(rawURL string) string {
+	whitelist := map[string]bool{
+		".ts": true, ".m2ts": true, ".mts": true,
+		".mp4": true, ".m4s": true, ".mov": true,
+		".aac": true, ".mp3": true, ".ac3": true, ".flac": true, ".ogg": true,
+		".webm": true, ".mkv": true,
+	}
+	if u, err := url.Parse(rawURL); err == nil {
+		ext := strings.ToLower(filepath.Ext(u.Path))
+		if whitelist[ext] {
+			return ext
+		}
+	}
+	return ".ts"
 }
 
 // hlsLocalName 为 m3u8 URL 生成合理的本地 mp4 文件名。

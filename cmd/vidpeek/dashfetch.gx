@@ -93,8 +93,12 @@ pub func FetchDASHCtx(ctx context.Context, mpdURL, dest string, threads int, cb 
 	}
 
 	// 固定 worker pool（与 HLS 同口径）：goroutine 数 = threads。
+	// 评审 P1：旧实现 atomic.Value 的 Load()==nil/Store() 非原子——两个 worker
+	// 同时失败且错误类型不同（*url.Error vs *os.PathError）会让 atomic.Value
+	// panic。改为 sync.Once + error：只记第一个错误，类型无关。
 	var done int64
-	var firstErr atomic.Value
+	var firstErr error
+	var firstErrOnce sync.Once
 	client := &http.Client{Timeout: 30 * time.Second}
 	jobs := make(chan dlItem)
 	var wg sync.WaitGroup
@@ -109,9 +113,8 @@ pub func FetchDASHCtx(ctx context.Context, mpdURL, dest string, threads int, cb 
 				local := filepath.Join(tmpDir, it.name)
 				// 按分片目标域过滤凭据：第三方 CDN 不带源站 Cookie。
 				if err := downloadToFileCtx(ctx, client, it.url, local, sniffer.ScopedHeadersFor(it.url, sniffer.GlobalHeaders())); err != nil && ctx.Err() == nil {
-					if firstErr.Load() == nil {
-						firstErr.Store(err)
-					}
+					e := err
+					firstErrOnce.Do(func() { firstErr = e })
 				}
 				n := atomic.AddInt64(&done, 1)
 				if ctx.Err() == nil {
@@ -134,8 +137,8 @@ pub func FetchDASHCtx(ctx context.Context, mpdURL, dest string, threads int, cb 
 		emit(FetchProgress{State: "canceled", ErrMsg: "已取消"})
 		return
 	}
-	if e := firstErr.Load(); e != nil {
-		emit(FetchProgress{State: "error", ErrMsg: fmt.Sprintf("分片下载失败: %v", e)})
+	if firstErr != nil {
+		emit(FetchProgress{State: "error", ErrMsg: fmt.Sprintf("分片下载失败: %v", firstErr)})
 		return
 	}
 

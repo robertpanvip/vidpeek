@@ -17,6 +17,7 @@ package sniffer
 // 页面加载、脚本求值），browserSniff 顶层再兜一层 recover。
 
 import (
+	"context"
 	"encoding/json"
 	"os"
 	"os/exec"
@@ -43,15 +44,56 @@ func browserSniff(pageURL string, opts Options) []Entry {
 		total = 40 * time.Second
 	}
 	deadline := time.Now().Add(total)
+	remain := total
 
-	u, err := launcher.New().Bin(bin).Headless(true).
+	// 评审 P2：Launch() 本身不接受 context（内部拉起进程 + 等 devtools 端口，
+	// 慢盘/杀软扫描下可能远超预期）。用带超时的旁路 goroutine 包住，超时后
+	// 由清理 goroutine 接收结果并关闭浏览器，绝不留孤儿 Chrome 进程。
+	launchTO := 10 * time.Second
+	if remain < launchTO {
+		launchTO = remain
+	}
+	launchCtx, cancelLaunch := context.WithTimeout(context.Background(), launchTO)
+	defer cancelLaunch()
+	l := launcher.New().Bin(bin).Headless(true).
 		Set("no-sandbox").Set("disable-gpu").Set("disable-dev-shm-usage").
-		Set("autoplay-policy", "no-user-gesture-required").Launch()
-	if err != nil {
+		Set("autoplay-policy", "no-user-gesture-required")
+	type launchOut struct {
+		url string
+		err error
+	}
+	launchCh := make(chan launchOut, 1)
+	go func() {
+		u, err := l.Launch()
+		launchCh <- launchOut{u, err}
+	}()
+	var wsURL string
+	select {
+	case out := <-launchCh:
+		if out.err != nil {
+			return nil
+		}
+		wsURL = out.url
+	case <-launchCtx.Done():
+		// 启动超时：后台接收（大概率仍会成功返回），连通后立刻关闭清理进程。
+		go func() {
+			if out := <-launchCh; out.err == nil {
+				b := rod.New().ControlURL(out.url)
+				if b.Connect() == nil {
+					_ = b.Close()
+				}
+			}
+		}()
 		return nil
 	}
-	browser := rod.New().ControlURL(u)
+
+	// 评审 P2：Connect 与后续 Page/Eval 统一挂整体 deadline——rod 的
+	// Context 会贯穿 CDP 调用，任何一步越界即返回错误，不再可能无界阻塞。
+	browserCtx, cancelBrowser := context.WithDeadline(context.Background(), deadline)
+	defer cancelBrowser()
+	browser := rod.New().ControlURL(wsURL).Context(browserCtx)
 	if err := browser.Connect(); err != nil {
+		l.Kill() // 连接失败：清理已启动的浏览器进程与临时用户目录
 		return nil
 	}
 	defer browser.Close()
@@ -73,21 +115,30 @@ func browserSniff(pageURL string, opts Options) []Entry {
 }
 
 // readPage 用 rod 打开一个页面，注入脚本读取 <video> 与 iframe 后合并进 collector。
-// 每个页面的加载+求值共享整体 deadline；单页失败不影响其它页面。
+// 每个页面的加载+求值共享整体 deadline：Page 创建由 browser 的 deadline ctx 约束，
+// Eval 由页面级剩余时间 ctx 约束（评审 P2）；单页失败不影响其它页面。
 func readPage(col *browserCollector, browser *rod.Browser, pageURL string, deadline time.Time) {
+	remain := time.Until(deadline)
+	if remain <= 0 {
+		return
+	}
 	page, err := browser.Page(proto.TargetCreateTarget{URL: pageURL})
 	if err != nil {
 		return
 	}
+	pageCtx, cancelPage := context.WithTimeout(context.Background(), remain)
+	defer cancelPage()
+	// defer LIFO：先 Close（此时页面 ctx 尚未取消，能正常走 CDP 关闭），再 cancel。
 	defer func() { _ = page.Close() }()
+
+	// 评审 P2：Eval 挂上页面级 ctx——页面执行上下文死循环/卡死时调用会
+	// 按 deadline 返回错误，不再无界等待。
+	page = page.Context(pageCtx)
 
 	// 等待 JS 执行：保留原 browserWait 的静置窗口，但不越过整体 deadline，
 	// 且最多再等 browserWait（页面慢时由 deadline 收尾，不再无限静置）。
 	wait := browserWait
-	if remain := time.Until(deadline); remain < wait {
-		if remain <= 0 {
-			return
-		}
+	if remain < wait {
 		wait = remain
 	}
 	time.Sleep(wait)

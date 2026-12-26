@@ -19,7 +19,11 @@ import (
 var (
 	globalHeaderMu sync.RWMutex
 	globalHeaders  = map[string]string{}
-	cookieDomain   string // 全局凭据的归属域（空 = 未记录，按旧口径全局携带）
+	// 评审 P1：Cookie 与 Authorization 各自维护归属域，不得共用一个变量——
+	// 否则 SetGlobalHeader("Authorization", ...) 会意外清空 Cookie 的归属域，
+	// 把本应只发给 A 站的登录态恢复成全局携带（凭据越界）。
+	cookieDomain        string // Cookie 的归属域（空 = 未记录，按旧口径全局携带）
+	authorizationDomain string // Authorization 的归属域（空 = 未记录，按旧口径全局携带）
 )
 
 func init() {
@@ -40,8 +44,13 @@ pub func SetGlobalHeader(key, value string) {
 	globalHeaderMu.Lock()
 	defer globalHeaderMu.Unlock()
 	ck := http.CanonicalHeaderKey(key)
-	if ck == "Cookie" || ck == "Authorization" {
+	// 无域设置凭据头 = 调用方未声明归属域：只清「该凭据自己」的归属域记录，
+	// 恢复其「全局携带」旧口径；绝不动另一种凭据的安全范围（评审 P1）。
+	if ck == "Cookie" {
 		cookieDomain = ""
+	}
+	if ck == "Authorization" {
+		authorizationDomain = ""
 	}
 	if value == "" {
 		delete(globalHeaders, ck)
@@ -63,6 +72,7 @@ pub func ClearGlobalHeaders() {
 	defer globalHeaderMu.Unlock()
 	globalHeaders = map[string]string{}
 	cookieDomain = ""
+	authorizationDomain = ""
 }
 
 // GlobalHeaders 返回全局请求头的副本（调用方修改不影响内部状态）。
@@ -123,26 +133,30 @@ func sameSiteHost(host, domain string) bool {
 }
 
 // ScopedHeadersFor 合并全局头与局部头（局部优先），并按目标 URL 做凭据域过滤：
-// 目标 host 不属于 Cookie 归属域时剔除 Cookie 与 Authorization——站点 A 的登录态
-// 不得随分片请求发给清单引用的第三方 CDN。Referer/UA 等非凭据头不受影响
-// （CDN 防盗链往往要求源站 Referer）。无归属域（GX_COOKIE/文件导入）保持旧口径全发。
+// Cookie 与 Authorization 各按自己的归属域独立判断——目标 host 不属于某凭据的
+// 归属域时只剔除该凭据。站点 A 的登录态不得随分片请求发给清单引用的第三方
+// CDN，且设置 Authorization 的归属域不影响 Cookie 的安全范围（评审 P1）。
+// Referer/UA 等非凭据头不受影响（CDN 防盗链往往要求源站 Referer）。
+// 凭据无归属域（GX_COOKIE/文件导入）保持旧口径全发。
 pub func ScopedHeadersFor(targetURL string, local map[string]string) map[string]string {
 	out := MergedHeaders(local)
-	globalHeaderMu.Lock()
-	domain := cookieDomain
-	globalHeaderMu.Unlock()
-	if domain == "" {
+	globalHeaderMu.RLock()
+	cookieDom := cookieDomain
+	authDom := authorizationDomain
+	globalHeaderMu.RUnlock()
+	if cookieDom == "" && authDom == "" {
 		return out
 	}
 	host := ""
 	if u, err := url.Parse(targetURL); err == nil {
 		host = u.Hostname()
 	}
-	if sameSiteHost(host, domain) {
-		return out
+	if cookieDom != "" && !sameSiteHost(host, cookieDom) {
+		delete(out, "Cookie")
 	}
-	delete(out, "Cookie")
-	delete(out, "Authorization")
+	if authDom != "" && !sameSiteHost(host, authDom) {
+		delete(out, "Authorization")
+	}
 	return out
 }
 

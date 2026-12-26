@@ -89,3 +89,36 @@ func TestLoadCookiesFromFile(t *testing.T) {
 		t.Fatalf("cookie 文件解析结果: %q", cookie)
 	}
 }
+
+// 评审 P1 回归：Cookie 与 Authorization 归属域必须独立维护。
+// SetGlobalHeader("Authorization", ...) 不得清空 Cookie 的归属域，
+// 否则 A 站 Cookie 恢复全局携带、泄漏给第三方 CDN。
+func TestScopedHeadersCredentialDomainsIndependent(t *testing.T) {
+	ClearGlobalHeaders()
+	defer ClearGlobalHeaders()
+
+	SetCookieFor("site-a.com", "sid=123")
+	SetGlobalHeader("Authorization", "Bearer t") // 无域设置：只清 Authorization 自己的域，Cookie 域不动
+	h := ScopedHeadersFor("https://cdn.other-cdn.net/seg.ts", nil)
+	if h["Cookie"] != "" {
+		t.Fatalf("第三方 CDN 携带了 A 站 Cookie（Authorization 覆盖了 Cookie 域）: %q", h["Cookie"])
+	}
+	// Authorization 无归属域：保持旧口径全局携带（不在本次修复范围内）。
+	if h["Authorization"] != "Bearer t" {
+		t.Fatalf("无域 Authorization 应全局携带: %q", h["Authorization"])
+	}
+	hA := ScopedHeadersFor("https://www.site-a.com/page", nil)
+	if hA["Cookie"] != "sid=123" {
+		t.Fatalf("同站 Cookie 丢失: %q", hA["Cookie"])
+	}
+
+	// 再验证反向边界：SetCookieFor 不影响 Authorization 的归属域判断，
+	// 且 Cookie 归属域经历 Authorization 设置后依旧生效。
+	SetCookieFor("site-a.com", "sid=456")
+	if h2 := ScopedHeadersFor("https://cdn.other-cdn.net/x", nil); h2["Cookie"] != "" {
+		t.Fatalf("Cookie 域被 Authorization 重置: %q", h2["Cookie"])
+	}
+	if h3 := ScopedHeadersFor("https://www.site-a.com/", nil); h3["Cookie"] != "sid=456" {
+		t.Fatalf("同站 Cookie 丢失(2): %q", h3["Cookie"])
+	}
+}

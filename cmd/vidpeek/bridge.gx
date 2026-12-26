@@ -223,9 +223,14 @@ pub func ParseAsync(raw string) {
 	// 路径会先 CAS 作废自身；② 完成时 Stop——正常路径主动停表，双保险。
 	wd := time.AfterFunc(time.Duration(parseWatchdogMs)*time.Millisecond, func() {
 		if !parseSeq.CompareAndSwap(seq, seq+1) {
-			return // 本次解析已正常完成（CAS 作废过）或新一轮解析已启动
+			return // 本次解析已正常完成（回调收尾时作废过）或新一轮解析已启动
 		}
 		_ = signal.safe(func() {
+			// 评审 P1-3：CAS 成功与回调执行之间可能已开始新一轮解析——
+			// 执行时复检「超时作废的 seq 仍是当前值」，否则不覆盖新解析的 UI。
+			if parseSeq.Load() != seq+1 {
+				return
+			}
 			parsing(false)
 			parseErr(fmt.Sprintf("解析超时（超过 %d 秒）", parseWatchdogMs/1000))
 			parseMsg("网络超时")
@@ -234,9 +239,12 @@ pub func ParseAsync(raw string) {
 		})
 	})
 	go func() {
+		// 评审 P1-3：完成收尾的 CAS 不放在 defer——旧实现 goroutine 一结束就
+		// 提前作废 seq，而 signal.safe 的 UI 回调是之后才在 UI 线程执行的，
+		// 「回调内校验 alive()」会因提前作废必然失败。现在由最终 UI 回调在
+		// 实际执行完毕后作废（见下方 signal.safe 尾部），watchdog 仅剩超时路径。
 		defer func() {
-			wd.Stop()                  // 正常完成：停表（watchdog 若已触发则 CAS 已保证无害）
-			parseSeq.CompareAndSwap(seq, seq+1) // 解析收尾：作废本次 seq，迟到结果与 watchdog 都不再生效
+			wd.Stop() // 正常完成：停表（若已触发则 CAS/复检保证无害）
 		}()
 		// 直链（.mp4/.m3u8 等）无需登录态：跳过 Cookie 同步，也不做 Cookie 引导——
 		// 否则「站点需要登录」的提示对直链场景是纯噪音。
@@ -261,6 +269,9 @@ pub func ParseAsync(raw string) {
 				}
 			}
 			_ = signal.safe(func() {
+				if !alive() {
+					return // 评审 P1-3：回调执行时复检，迟到 Cookie 信息不覆盖新一轮解析
+				}
 				cookieMsg(cookieMsgText)
 				cookieCount(cookieResult.Count)
 				cookieHint(classifyCookieIssue(cookieErr, cookieResult))
@@ -283,18 +294,40 @@ pub func ParseAsync(raw string) {
 						return
 					}
 					sec := int(time.Since(start).Seconds())
-					_ = signal.safe(func() { parseElapsed(sec) })
+					_ = signal.safe(func() {
+						if !alive() {
+							return // 评审 P1-3：执行时复检，迟到耗时不再刷进新解析
+						}
+						parseElapsed(sec)
+					})
 				}
 			}
 		}()
-		_ = signal.safe(func() { parseMsg("正在解析…"); parseElapsed(0) })
+		_ = signal.safe(func() {
+			if !alive() {
+				return // 评审 P1-3：执行时复检
+			}
+			parseMsg("正在解析…")
+			parseElapsed(0)
+		})
 		result, err := ParsePageTraced(raw, func(stage string) {
-			_ = signal.safe(func() { parseStage(stage) })
+			_ = signal.safe(func() {
+				if !alive() {
+					return // 评审 P1-3：执行时复检
+				}
+				parseStage(stage)
+			})
 		})
 		if !alive() {
 			return
 		}
-		_ = signal.safe(func() { parseStage(""); parseElapsed(0) })
+		_ = signal.safe(func() {
+			if !alive() {
+				return // 评审 P1-3：执行时复检
+			}
+			parseStage("")
+			parseElapsed(0)
+		})
 		entries := result.Entries
 
 		// 剧集与剧名复用解析时已抓到的同一份 HTML，避免为它们各抓一遍页面
@@ -317,6 +350,11 @@ pub func ParseAsync(raw string) {
 		}
 
 		_ = signal.safe(func() {
+			// 评审 P1-3：这是结果落地的唯一入口，alive 必须在「回调实际执行」时
+			// 复检——入队时的检查挡不住入队后新一轮解析先行更新 UI 的窗口。
+			if !alive() {
+				return
+			}
 			// 剧集/剧名是增强数据：解析失败也可能可用，且不影响主流程。
 			if len(eps) > 0 {
 				episodes(eps)
@@ -332,6 +370,7 @@ pub func ParseAsync(raw string) {
 				parseMsg(title)
 				parseHint(hint)
 				parseBy("")
+				parseSeq.CompareAndSwap(seq, seq+1) // 完成收尾：作废本次 seq，watchdog 与迟到结果不再生效
 				return
 			}
 			if len(entries) == 0 {
@@ -339,6 +378,7 @@ pub func ParseAsync(raw string) {
 				parseMsg("未发现可下载的视频")
 				parseHint(noResultHint)
 				parseBy("")
+				parseSeq.CompareAndSwap(seq, seq+1)
 				return
 			}
 			candidates(entries)
@@ -351,6 +391,8 @@ pub func ParseAsync(raw string) {
 			parseBy(by)
 			parseMsg(fmt.Sprintf("找到 %d 个视频源", len(entries)))
 			parseHint("")
+			// 完成收尾（评审 P1-3）：在 UI 状态实际写入之后再作废本次 seq。
+			parseSeq.CompareAndSwap(seq, seq+1)
 		})
 	}()
 }
@@ -412,6 +454,17 @@ pub func StartEpisodePlayback(raw, format string, th int) {
 		return
 	}
 	token := beginPlayback()
+	startPlaybackWithToken(token, raw, format, th)
+}
+
+// startPlaybackWithToken 以调用方持有的会话令牌起播（评审 P1 修复）。
+// SelectEpisodeAsync 在「剧集解析开始前」就持有令牌：解析完成后必须用原令牌起播，
+// 而不是重新 beginPlayback 生成新令牌——否则慢解析的旧集会在快速解析的新集
+// 播放之后再完成、生成更新令牌，反而覆盖新集（切集乱序竞态）。
+func startPlaybackWithToken(token int64, raw, format string, th int) {
+	if raw == "" {
+		return
+	}
 	go func() {
 		src := raw
 		f := strings.ToLower(format)
@@ -425,6 +478,9 @@ pub func StartEpisodePlayback(raw, format string, th int) {
 				// 建代理失败：不要回投原始 URL 让 ffmpeg 裸连（易被防盗链挡→黑屏无反馈），
 				// 而是明确告知用户，并把播放态复位。
 				_ = signal.safe(func() {
+					if !playSessionValid(token) {
+						return // 令牌已过期（评审 P1-3）：错误必须在回调执行时再校验
+					}
 					playing(false)
 					videoErr("缓冲代理建立失败：" + errText(err) + "。请检查网络或换一个片源")
 				})
@@ -437,6 +493,9 @@ pub func StartEpisodePlayback(raw, format string, th int) {
 		}
 		markPlayStart()
 		_ = signal.safe(func() {
+			if !playSessionValid(token) {
+				return // 回调从入队到 UI 线程执行存在窗口，执行时必须复检（评审 P1-3）
+			}
 			videoErr("")
 			videoSrc(src)
 			playing(true)
@@ -464,34 +523,7 @@ pub func StartPlayAsync(raw, format string, th int) {
 		return
 	}
 	token := beginPlayback()
-	go func() {
-		src := raw
-		f := strings.ToLower(format)
-		if f != "m3u8" && f != "mpd" {
-			proxied, err := startProxyFor(token, raw, th)
-			if err != nil {
-				if errors.Is(err, errPlaySuperseded) {
-					return // 被更新的播放请求取代，不回投错误
-				}
-				_ = signal.safe(func() {
-					playing(false)
-					videoErr("缓冲代理建立失败：" + errText(err) + "。请检查网络或换一个片源")
-				})
-				return
-			}
-			src = proxied
-		}
-		if !playSessionValid(token) {
-			return // 旧请求迟到：不覆盖新请求的 videoSrc
-		}
-		markPlayStart()
-		_ = signal.safe(func() {
-			videoErr("")
-			videoSrc(src)
-			playing(true)
-			VideoPlay()
-		})
-	}()
+	startPlaybackWithToken(token, raw, format, th)
 }
 
 // SelectEpisodeAsync 选中一集。直链直接用；剧集页则抓该页提取视频源（优先 m3u8）
@@ -501,7 +533,10 @@ pub func SelectEpisodeAsync(ep sniffer.Episode, idx int) {
 		RecordDemoSelectEpisode(idx)
 		return
 	}
-	beginPlayback()  // 切集：作废在途播放请求并释放上一集的多段缓冲
+	// 评审 P1：必须保存 beginPlayback 返回的令牌。切集 = 新播放会话；
+	// 后续「剧集页解析完成 → 回投 UI → 起播」整条链路都要校验这个令牌仍然有效，
+	// 否则快速连续切集时，旧集的慢解析完成后会覆盖新集（乱序竞态）。
+	token := beginPlayback() // 切集：作废在途播放请求并释放上一集的多段缓冲
 	CancelFetch()    // 切集：取消上一集的全量下载，避免旧任务占带宽/CPU 拖住新集起播
 	_ = signal.safe(func() {
 		currentEp(idx)
@@ -523,13 +558,19 @@ pub func SelectEpisodeAsync(ep sniffer.Episode, idx int) {
 			dlState("done")
 			dlBytes("边下边播")
 		})
-		StartEpisodePlayback(raw, format, threads())
+		startPlaybackWithToken(token, raw, format, threads())
 		return
 	}
 	go func() {
 		entries, err := ParsePage(ep.URL)
 		if err != nil || len(entries) == 0 {
+			if !playSessionValid(token) {
+				return // 解析期间用户已切到别的集：旧解析的失败提示不再打扰
+			}
 			_ = signal.safe(func() {
+				if !playSessionValid(token) {
+					return // 回调执行时复检（评审 P1-3）：入队到执行之间可能已切集
+				}
 				parseErr("第 " + strconv.Itoa(idx+1) + " 集未解析到视频源")
 			})
 			return
@@ -543,6 +584,9 @@ pub func SelectEpisodeAsync(ep sniffer.Episode, idx int) {
 		}
 		raw, format := chosen.URL, chosen.Format
 		_ = signal.safe(func() {
+			if !playSessionValid(token) {
+				return // 回调执行时复检：旧集解析结果不得覆盖新集
+			}
 			parseErr("")
 			selectedURL(raw)
 			selectedLabel(ep.Title)
@@ -552,7 +596,9 @@ pub func SelectEpisodeAsync(ep sniffer.Episode, idx int) {
 			dlState("done")
 			dlBytes("边下边播")
 		})
-		StartEpisodePlayback(raw, format, threads())
+		// 关键：用解析开始前持有的原令牌起播，不重新 beginPlayback
+		//（评审 P1：新令牌会让「慢解析的旧集」反而覆盖「快解析的新集」）。
+		startPlaybackWithToken(token, raw, format, threads())
 	}()
 }
 

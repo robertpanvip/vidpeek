@@ -26,8 +26,11 @@ func TestSelectEpisodeUsesImmediatePlayback(t *testing.T) {
 	if end > 0 {
 		rest = rest[:end]
 	}
-	if !strings.Contains(rest, "StartEpisodePlayback") {
-		t.Fatal("SelectEpisodeAsync 应使用 StartEpisodePlayback 立即起播")
+	if !strings.Contains(rest, "startPlaybackWithToken") {
+		t.Fatal("SelectEpisodeAsync 应使用 startPlaybackWithToken 立即起播（携带解析前持有的会话令牌）")
+	}
+	if !strings.Contains(rest, "token := beginPlayback()") {
+		t.Fatal("SelectEpisodeAsync 必须保存 beginPlayback 返回的令牌并在解析后校验（评审 P1：防止慢解析旧集覆盖新集）")
 	}
 	if strings.Contains(rest, "doCache") {
 		t.Fatal("SelectEpisodeAsync 不应再走 doCache 全量下载（会等整集落盘才播放，表现为卡住）")
