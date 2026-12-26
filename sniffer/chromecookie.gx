@@ -46,33 +46,33 @@ func pbkdf2Key(password, salt []byte, iter, keyLen int) []byte {
 }
 
 // ChromeCookieResult 是一次同步的结果快照，回投给 UI 展示。
-type ChromeCookieResult struct {
-	Domain   string   // 目标站点 host
-	Count    int      // 命中并注入的 Cookie 数
-	Header   string   // 实际注入的 Cookie 头（可能很长，UI 只展示 Count）
-	Source   string   // 命中的 profile / 密钥来源描述
-	Skipped  int      // 因加密无法解密而跳过的 Cookie 数
-	Warnings []string // 降级提示（如 v20 App-Bound Encryption）
+pub type ChromeCookieResult struct {
+	pub Domain   string   // 目标站点 host
+	pub Count    int      // 命中并注入的 Cookie 数
+	pub Header   string   // 实际注入的 Cookie 头（可能很长，UI 只展示 Count）
+	pub Source   string   // 命中的 profile / 密钥来源描述
+	pub Skipped  int      // 因加密无法解密而跳过的 Cookie 数
+	pub Warnings []string // 降级提示（如 v20 App-Bound Encryption）
 }
 
 // chromeLayout 描述一个浏览器安装的 Cookie 库位置。
 type chromeLayout struct {
-	Browser   string // Chrome / Edge / Chromium，仅用于展示
-	UserData  string // User Data 根目录（Local State 所在处）
-	DBRel     string // Cookie 库相对 profile 目录的路径，如 "Cookies" 或 "Network/Cookies"
+	pub Browser   string // Chrome / Edge / Chromium，仅用于展示
+	pub UserData  string // User Data 根目录（Local State 所在处）
+	pub DBRel     string // Cookie 库相对 profile 目录的路径，如 "Cookies" 或 "Network/Cookies"
 }
 
 // chromeCookieRow 是从 cookies 表读出的原始行。
 type chromeCookieRow struct {
-	Host      string
-	Name      string
-	Value     string
-	Encrypted []byte
+	pub Host      string
+	pub Name      string
+	pub Value     string
+	pub Encrypted []byte
 }
 
 // SyncChromeCookies 从页面 URL 提取 host，同步本机 Chrome 中该域名的 Cookie 到全局 Header。
 // 找不到浏览器 / 无匹配 Cookie 时返回带说明的结果而非硬错误，便于 UI 给出友好提示。
-func SyncChromeCookies(rawURL string) (ChromeCookieResult, error) {
+pub func SyncChromeCookies(rawURL string) (ChromeCookieResult, error) {
 	host := extractHost(rawURL)
 	if host == "" {
 		return ChromeCookieResult{}, fmt.Errorf("无法从地址提取域名：%s", rawURL)
@@ -167,7 +167,7 @@ func SyncChromeCookies(rawURL string) (ChromeCookieResult, error) {
 }
 
 // ExtractHost 从 URL 提取 host（供 UI 显示），失败返回空串。
-func ExtractHost(rawURL string) string { return extractHost(rawURL) }
+pub func ExtractHost(rawURL string) string { return extractHost(rawURL) }
 
 func extractHost(rawURL string) string {
 	rawURL = strings.TrimSpace(rawURL)
@@ -304,7 +304,7 @@ func cookieDomainMatch(hostKey, target string) bool {
 // blob 布局：3 字节版本前缀 + 12 字节 nonce + 密文(含 16 字节 tag)。
 // key 为 32 字节 AES-256 主密钥。
 // Chrome 127+ 解密结果前 32 字节可能是元数据，用 cleanValue 择优剥离。
-func DecryptGCMValue(blob, key []byte) ([]byte, error) {
+pub func DecryptGCMValue(blob, key []byte) ([]byte, error) {
 	if len(blob) < 3+12+16 {
 		return nil, fmt.Errorf("GCM blob 太短：%d 字节", len(blob))
 	}
@@ -334,7 +334,7 @@ func DecryptGCMValue(blob, key []byte) ([]byte, error) {
 // DecryptCBCValue 解密 v10/v11 前缀的 AES-128-CBC blob（macOS/Linux）。
 // blob 布局：3 字节版本前缀 + 密文；IV 固定为 16 个空格；PKCS#7 去填充。
 // key 为 16 字节 AES-128 密钥。
-func DecryptCBCValue(blob, key []byte) ([]byte, error) {
+pub func DecryptCBCValue(blob, key []byte) ([]byte, error) {
 	if len(blob) <= 3 {
 		return nil, fmt.Errorf("CBC blob 太短：%d 字节", len(blob))
 	}

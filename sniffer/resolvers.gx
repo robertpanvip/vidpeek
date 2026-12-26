@@ -21,23 +21,23 @@ import (
 )
 
 // ParseStep 记录一个解析策略的执行结果（供 UI 展示命中方式）。
-type ParseStep struct {
-	Name   string // 策略名：direct / html / structured / maccms / hls-dash / browser
-	Hit    int    // 该策略命中的候选数
-	Detail string // 简要说明，如 "JSON-LD"、"og:video"
+pub type ParseStep struct {
+	pub Name   string // 策略名：direct / html / structured / maccms / hls-dash / browser
+	pub Hit    int    // 该策略命中的候选数
+	pub Detail string // 简要说明，如 "JSON-LD"、"og:video"
 }
 
 // ParseResult 是带追踪的解析结果。
-type ParseResult struct {
-	Entries  []Entry
-	Steps    []ParseStep
-	Resolver string // 最终采用的方式（命中策略名），如 "html" / "maccms" / "browser"
+pub type ParseResult struct {
+	pub Entries  []Entry
+	pub Steps    []ParseStep
+	pub Resolver string // 最终采用的方式（命中策略名），如 "html" / "maccms" / "browser"
 
 	// Body / FinalURL 是本次抓取到的页面 HTML 与跟随跳转后的地址。
 	// 供调用方复用同一份页面提取剧集列表、页面剧名，避免为每件事各抓一遍页面
 	// （同一 URL 三次往返是「解析等待久」的主因）。直链/浏览器策略下为空。
-	Body     []byte
-	FinalURL string
+	pub Body     []byte
+	pub FinalURL string
 }
 
 // resolver 是一个解析策略。needBody=true 表示需要先抓 HTML。
@@ -151,7 +151,7 @@ func firstEpisodePage(body []byte, finalURL string, opts Options) ([]byte, strin
 
 // FetchWithTrace 多策略串联解析，返回带命中追踪的结果。
 // 任何策略命中（len>0）即停止后续策略；浏览器策略仅在纯 HTTP 全部失败后执行。
-func FetchWithTrace(pageURL string, opts Options) (ParseResult, error) {
+pub func FetchWithTrace(pageURL string, opts Options) (ParseResult, error) {
 	return fetchWithResolvers(pageURL, opts, defaultResolvers())
 }
 
@@ -350,7 +350,7 @@ func dedupEntries(in []Entry) []Entry {
 }
 
 // ResolverLabel 把策略名翻译成中文展示名，供 UI 状态栏使用。
-func ResolverLabel(name string) string {
+pub func ResolverLabel(name string) string {
 	switch name {
 	case "direct":
 		return "直链"

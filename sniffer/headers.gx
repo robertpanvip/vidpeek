@@ -32,7 +32,7 @@ func init() {
 // SetGlobalHeader 设置单个全局请求头（空 value 表示删除）。
 // 直接无域设置 Cookie/Authorization 表示调用方未声明归属域：清除归属域记录，
 // 恢复「全局携带」旧口径（与 GX_COOKIE/文件导入一致）。
-func SetGlobalHeader(key, value string) {
+pub func SetGlobalHeader(key, value string) {
 	key = strings.TrimSpace(key)
 	if key == "" {
 		return
@@ -51,14 +51,14 @@ func SetGlobalHeader(key, value string) {
 }
 
 // SetGlobalHeaders 批量设置全局请求头。
-func SetGlobalHeaders(h map[string]string) {
+pub func SetGlobalHeaders(h map[string]string) {
 	for k, v := range h {
 		SetGlobalHeader(k, v)
 	}
 }
 
 // ClearGlobalHeaders 清空所有全局请求头（测试与切换站点时用）。
-func ClearGlobalHeaders() {
+pub func ClearGlobalHeaders() {
 	globalHeaderMu.Lock()
 	defer globalHeaderMu.Unlock()
 	globalHeaders = map[string]string{}
@@ -66,7 +66,7 @@ func ClearGlobalHeaders() {
 }
 
 // GlobalHeaders 返回全局请求头的副本（调用方修改不影响内部状态）。
-func GlobalHeaders() map[string]string {
+pub func GlobalHeaders() map[string]string {
 	globalHeaderMu.RLock()
 	defer globalHeaderMu.RUnlock()
 	out := make(map[string]string, len(globalHeaders))
@@ -78,7 +78,7 @@ func GlobalHeaders() map[string]string {
 
 // MergedHeaders 合并全局头与局部头：局部同名头覆盖全局。
 // 返回的 map 是新副本，可直接传给 Options.Header 或 req.Header.Set。
-func MergedHeaders(local map[string]string) map[string]string {
+pub func MergedHeaders(local map[string]string) map[string]string {
 	out := GlobalHeaders()
 	for k, v := range local {
 		out[http.CanonicalHeaderKey(strings.TrimSpace(k))] = v
@@ -87,7 +87,7 @@ func MergedHeaders(local map[string]string) map[string]string {
 }
 
 // SetCookie 设置全局 Cookie 头（无归属域：向所有目标携带，保持 GX_COOKIE/文件导入的旧口径）。
-func SetCookie(raw string) {
+pub func SetCookie(raw string) {
 	globalHeaderMu.Lock()
 	defer globalHeaderMu.Unlock()
 	cookieDomain = ""
@@ -101,7 +101,7 @@ func SetCookie(raw string) {
 
 // SetCookieFor 设置带归属域的全局 Cookie 头：仅向该域（及其子域）发送。
 // 浏览器 Cookie 同步走这里——同步的是哪个站点的登录态就是哪个站点。
-func SetCookieFor(domain, raw string) {
+pub func SetCookieFor(domain, raw string) {
 	globalHeaderMu.Lock()
 	defer globalHeaderMu.Unlock()
 	cookieDomain = strings.TrimPrefix(strings.ToLower(strings.TrimSpace(domain)), "www.")
@@ -126,7 +126,7 @@ func sameSiteHost(host, domain string) bool {
 // 目标 host 不属于 Cookie 归属域时剔除 Cookie 与 Authorization——站点 A 的登录态
 // 不得随分片请求发给清单引用的第三方 CDN。Referer/UA 等非凭据头不受影响
 // （CDN 防盗链往往要求源站 Referer）。无归属域（GX_COOKIE/文件导入）保持旧口径全发。
-func ScopedHeadersFor(targetURL string, local map[string]string) map[string]string {
+pub func ScopedHeadersFor(targetURL string, local map[string]string) map[string]string {
 	out := MergedHeaders(local)
 	globalHeaderMu.Lock()
 	domain := cookieDomain
@@ -148,7 +148,7 @@ func ScopedHeadersFor(targetURL string, local map[string]string) map[string]stri
 
 // LoadCookiesFromFile 从 Netscape/Mozilla cookie 文件读取 Cookie 并合并进全局 Cookie 头。
 // 兼容 Chrome/Edge/Firefox 导出的格式，忽略 # 注释与 #HttpOnly_ 前缀行。
-func LoadCookiesFromFile(path string) error {
+pub func LoadCookiesFromFile(path string) error {
 	f, err := os.Open(path)
 	if err != nil {
 		return err

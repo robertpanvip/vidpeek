@@ -20,12 +20,12 @@ import (
 )
 
 // Episode 是一集剧集。
-type Episode struct {
-	Title    string `json:"title"`     // 展示名，如「第3集」或页面给的标题
-	URL      string `json:"url"`       // 绝对化的目标链接
-	Index    int    `json:"index"`     // 解析出的集数（用于排序与上下集；无法解析时为 0）
-	IsDirect bool   `json:"is_direct"` // URL 本身是否视频直链
-	Format   string `json:"format"`    // 直链格式：mp4/m3u8/...；剧集页为空
+pub type Episode struct {
+	pub Title    string `json:"title"`     // 展示名，如「第3集」或页面给的标题
+	pub URL      string `json:"url"`       // 绝对化的目标链接
+	pub Index    int    `json:"index"`     // 解析出的集数（用于排序与上下集；无法解析时为 0）
+	pub IsDirect bool   `json:"is_direct"` // URL 本身是否视频直链
+	pub Format   string `json:"format"`    // 直链格式：mp4/m3u8/...；剧集页为空
 }
 
 var (
@@ -42,7 +42,7 @@ var (
 
 // ExtractEpisodes 从 HTML 文本提取剧集列表；baseURL 用于相对链接绝对化。
 // 返回按集数升序、URL 去重的列表。没有任何带集数的链接时返回空切片。
-func ExtractEpisodes(htmlText, baseURL string) []Episode {
+pub func ExtractEpisodes(htmlText, baseURL string) []Episode {
 	base, err := url.Parse(baseURL)
 	if err != nil {
 		base = &url.URL{}
@@ -166,7 +166,7 @@ func cnToInt(s string) (int, bool) {
 }
 
 // FetchEpisodes 抓取 pageURL 并提取剧集列表。
-func FetchEpisodes(pageURL string, opts Options) ([]Episode, error) {
+pub func FetchEpisodes(pageURL string, opts Options) ([]Episode, error) {
 	body, finalURL, err := fetchHTML(pageURL, opts)
 	if err != nil {
 		return nil, err

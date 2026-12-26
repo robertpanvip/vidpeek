@@ -44,12 +44,12 @@ import (
 // ---- 下载/解析桥类型（GX 以小写访问：p.percent → p.Percent）----
 
 // FetchProgress 是一次下载的状态快照，回投给 GX 更新 signal。
-type FetchProgress struct {
-	Percent    float64
-	Speed      string
-	LoadedText string
-	State      string // running / paused / done / error / canceled
-	ErrMsg     string
+pub type FetchProgress struct {
+	pub Percent    float64
+	pub Speed      string
+	pub LoadedText string
+	pub State      string // running / paused / done / error / canceled
+	pub ErrMsg     string
 }
 
 // ---- 解析 ----
@@ -58,14 +58,14 @@ type FetchProgress struct {
 // 多策略后台自动串联：直链 → 页面标签/内联 → 结构化数据(JSON-LD/og:video/播放列表)
 // → 苹果CMS加密 → HLS/DASH 清单 →（全部失败才）内嵌浏览器渲染兜底。
 // 浏览器仅在纯 HTTP 全部失败时启用，绝大多数站点不用启动 WebView2/无头浏览器。
-func ParsePage(pageURL string) ([]sniffer.Entry, error) {
+pub func ParsePage(pageURL string) ([]sniffer.Entry, error) {
 	res, err := sniffer.FetchWithTrace(pageURL, sniffer.Options{Timeout: 12 * time.Second, Browser: true})
 	return res.Entries, err
 }
 
 // ParsePageTraced 与 ParsePage 相同，但返回命中追踪（供 UI 展示用哪种方式解析）。
 // onStage 非空时回调整个解析链的阶段切换（供 UI 显示分段进度），可为 nil。
-func ParsePageTraced(pageURL string, onStage func(string)) (sniffer.ParseResult, error) {
+pub func ParsePageTraced(pageURL string, onStage func(string)) (sniffer.ParseResult, error) {
 	return sniffer.FetchWithTrace(pageURL, sniffer.Options{Timeout: 12 * time.Second, Browser: true, OnStage: onStage})
 }
 
@@ -101,14 +101,14 @@ func classifyParseError(err error) (string, string) {
 const noResultHint = "这个页面可能是纯 JS 播放器或需要登录。试试：① 点「同步 Cookie」后重新解析 ② 直接粘贴 .mp4/.m3u8 视频直链 ③ 在系统浏览器里播放，复制视频地址"
 
 // EmptyEntries 供 GX 声明 sig 的空切片初值。
-func EmptyEntries() []sniffer.Entry { return []sniffer.Entry{} }
+pub func EmptyEntries() []sniffer.Entry { return []sniffer.Entry{} }
 
 // ---- Chrome Cookie 自动同步 ----
 
 // SyncChromeCookiesAsync 在后台从本机 Chrome/Edge/Chromium 读取当前页面域名的 Cookie，
 // 命中后注入全局 Header（贯通解析/下载/缓冲/HLS/DASH），回投状态给 UI。
 // 解析页面时自动调用；也支持用户手动触发。任何失败都安全降级，不影响主流程。
-func SyncChromeCookiesAsync(raw string) {
+pub func SyncChromeCookiesAsync(raw string) {
 	go func() {
 		res, err := sniffer.SyncChromeCookies(raw)
 		msg := ""
@@ -122,7 +122,7 @@ func SyncChromeCookiesAsync(raw string) {
 				msg += " · " + res.Warnings[0]
 			}
 		}
-		_ = signal.Safe(func() {
+		_ = signal.safe(func() {
 			cookieMsg(msg)
 			cookieCount(res.Count)
 			cookieHint(classifyCookieIssue(err, res))
@@ -131,7 +131,7 @@ func SyncChromeCookiesAsync(raw string) {
 }
 
 // EmptyWarnings 供 GX 声明 sig 的空切片初值（预留给 Cookie 警告展示）。
-func EmptyWarnings() []string { return []string{} }
+pub func EmptyWarnings() []string { return []string{} }
 
 // classifyCookieIssue 把 Cookie 同步结果归为可操作引导文案；一切正常返回空。
 // 覆盖四类高频问题：站点未登录 / Chrome 正在运行导致数据库锁 / App-Bound v20 加密 /
@@ -171,13 +171,13 @@ func classifyCookieIssue(err error, res sniffer.ChromeCookieResult) string {
 // ParseTitleAsync 抓页面提取剧名（电视剧/视频名称），异步回投 mediaTitle signal。
 // 保留给 GX/测试单独调用；正常解析流程已由 ParseAsync 复用同一份 HTML 提取剧名，
 // 不再单独抓页面。
-func ParseTitleAsync(raw string) {
+pub func ParseTitleAsync(raw string) {
 	go func() {
 		title := fetchTitleFallback(raw)
 		if title == "" {
 			return
 		}
-		_ = signal.Safe(func() { mediaTitle(title) })
+		_ = signal.safe(func() { mediaTitle(title) })
 	}()
 }
 
@@ -202,7 +202,7 @@ var parseSeq atomic.Int64
 // watchdog 生命周期（成功后不得覆盖、CAS 不误伤新一轮解析）。
 var parseWatchdogMs = 55000
 
-func ParseAsync(raw string) {
+pub func ParseAsync(raw string) {
 	seq := parseSeq.Add(1)
 	parsing(true)
 	parseMsg("正在同步 Cookie…")
@@ -225,7 +225,7 @@ func ParseAsync(raw string) {
 		if !parseSeq.CompareAndSwap(seq, seq+1) {
 			return // 本次解析已正常完成（CAS 作废过）或新一轮解析已启动
 		}
-		_ = signal.Safe(func() {
+		_ = signal.safe(func() {
 			parsing(false)
 			parseErr(fmt.Sprintf("解析超时（超过 %d 秒）", parseWatchdogMs/1000))
 			parseMsg("网络超时")
@@ -241,7 +241,7 @@ func ParseAsync(raw string) {
 		// 直链（.mp4/.m3u8 等）无需登录态：跳过 Cookie 同步，也不做 Cookie 引导——
 		// 否则「站点需要登录」的提示对直链场景是纯噪音。
 		if _, ok := sniffer.ExtractDirect(raw); ok {
-			_ = signal.Safe(func() { cookieMsg("直链播放无需同步 Cookie"); cookieCount(0); cookieHint("") })
+			_ = signal.safe(func() { cookieMsg("直链播放无需同步 Cookie"); cookieCount(0); cookieHint("") })
 		} else {
 			// 先同步本机 Chrome Cookie（本地 SQLite 读取，通常几十毫秒），
 			// 确保后续 sniffer/下载请求都带上登录态；再开始解析。
@@ -260,7 +260,7 @@ func ParseAsync(raw string) {
 					cookieMsgText += " · " + cookieResult.Warnings[0]
 				}
 			}
-			_ = signal.Safe(func() {
+			_ = signal.safe(func() {
 				cookieMsg(cookieMsgText)
 				cookieCount(cookieResult.Count)
 				cookieHint(classifyCookieIssue(cookieErr, cookieResult))
@@ -283,18 +283,18 @@ func ParseAsync(raw string) {
 						return
 					}
 					sec := int(time.Since(start).Seconds())
-					_ = signal.Safe(func() { parseElapsed(sec) })
+					_ = signal.safe(func() { parseElapsed(sec) })
 				}
 			}
 		}()
-		_ = signal.Safe(func() { parseMsg("正在解析…"); parseElapsed(0) })
+		_ = signal.safe(func() { parseMsg("正在解析…"); parseElapsed(0) })
 		result, err := ParsePageTraced(raw, func(stage string) {
-			_ = signal.Safe(func() { parseStage(stage) })
+			_ = signal.safe(func() { parseStage(stage) })
 		})
 		if !alive() {
 			return
 		}
-		_ = signal.Safe(func() { parseStage(""); parseElapsed(0) })
+		_ = signal.safe(func() { parseStage(""); parseElapsed(0) })
 		entries := result.Entries
 
 		// 剧集与剧名复用解析时已抓到的同一份 HTML，避免为它们各抓一遍页面
@@ -316,7 +316,7 @@ func ParseAsync(raw string) {
 			return
 		}
 
-		_ = signal.Safe(func() {
+		_ = signal.safe(func() {
 			// 剧集/剧名是增强数据：解析失败也可能可用，且不影响主流程。
 			if len(eps) > 0 {
 				episodes(eps)
@@ -356,11 +356,11 @@ func ParseAsync(raw string) {
 }
 
 // EmptyEpisodes 供 GX 声明剧集 signal 的空切片初值。
-func EmptyEpisodes() []sniffer.Episode { return []sniffer.Episode{} }
+pub func EmptyEpisodes() []sniffer.Episode { return []sniffer.Episode{} }
 
 // EpisodeIndices 返回 0..n-1 的索引切片，供 GX <For> 渲染剧集网格
 // （GX 不支持 C 风格 for 循环，只能遍历集合）。
-func EpisodeIndices(n int) []int {
+pub func EpisodeIndices(n int) []int {
 	out := make([]int, n)
 	for i := range out {
 		out[i] = i
@@ -372,7 +372,7 @@ func EpisodeIndices(n int) []int {
 // 剧集区用固定视口高度 + overflow:auto 独立滚动，不采用分页，也不让右栏整体滚动。
 // 右栏总高 winH-90，减去上部固定段（片源输入/解析/可用视频/剧集标题/快取线程，
 // 约 430px）即为剧集网格可视高度；小窗口时保底 160px，保证滚动条始终可用。
-func EpGridHeight(winH int) int {
+pub func EpGridHeight(winH int) int {
 	h := winH - 90 - 430
 	if h < 160 {
 		h = 160
@@ -381,16 +381,16 @@ func EpGridHeight(winH int) int {
 }
 
 // FetchEpisodes 暴露剧集解析给同 package 的测试/GX 调用。
-func FetchEpisodes(raw string) ([]sniffer.Episode, error) {
+pub func FetchEpisodes(raw string) ([]sniffer.Episode, error) {
 	return sniffer.FetchEpisodes(raw, sniffer.Options{Timeout: 12 * time.Second})
 }
 
 // ParseEpisodesAsync 抓页面解析剧集列表（上一集/下一集导航用），回投 episodes signal。
 // 解析失败不覆盖已有列表——剧集是增强能力，不影响主流程。
-func ParseEpisodesAsync(raw string) {
+pub func ParseEpisodesAsync(raw string) {
 	go func() {
 		eps, err := sniffer.FetchEpisodes(raw, sniffer.Options{Timeout: 12 * time.Second})
-		_ = signal.Safe(func() {
+		_ = signal.safe(func() {
 			if err != nil || len(eps) == 0 {
 				return
 			}
@@ -407,7 +407,7 @@ func ParseEpisodesAsync(raw string) {
 // 边下边播：probe/首块预取在后台线程完成（上限 8s），不阻塞 UI；拿到代理地址后
 // 回投 videoSrc + playing + VideoPlay，用户点集后尽快出画面。
 // 清单源（m3u8/mpd）不是单文件 Range 源，直接交给 video 的 HLS/DASH 解码。
-func StartEpisodePlayback(raw, format string, th int) {
+pub func StartEpisodePlayback(raw, format string, th int) {
 	if raw == "" {
 		return
 	}
@@ -424,7 +424,7 @@ func StartEpisodePlayback(raw, format string, th int) {
 				}
 				// 建代理失败：不要回投原始 URL 让 ffmpeg 裸连（易被防盗链挡→黑屏无反馈），
 				// 而是明确告知用户，并把播放态复位。
-				_ = signal.Safe(func() {
+				_ = signal.safe(func() {
 					playing(false)
 					videoErr("缓冲代理建立失败：" + errText(err) + "。请检查网络或换一个片源")
 				})
@@ -436,7 +436,7 @@ func StartEpisodePlayback(raw, format string, th int) {
 			return // 旧请求迟到：不覆盖新请求的 videoSrc
 		}
 		markPlayStart()
-		_ = signal.Safe(func() {
+		_ = signal.safe(func() {
 			videoErr("")
 			videoSrc(src)
 			playing(true)
@@ -459,7 +459,7 @@ func errText(err error) string {
 // 关键：绝不在 UI 线程同步做这件事。GX 的 onClick 在 UI 线程同步派发，
 // StartStreamProxy 内部 WaitWarm(10,12s) 慢源上最长阻塞 12 秒——表现为
 // 「点了播放没画面/界面卡死」。后台化后界面立即进入播放态，缓冲就绪即出画面。
-func StartPlayAsync(raw, format string, th int) {
+pub func StartPlayAsync(raw, format string, th int) {
 	if raw == "" {
 		return
 	}
@@ -473,7 +473,7 @@ func StartPlayAsync(raw, format string, th int) {
 				if errors.Is(err, errPlaySuperseded) {
 					return // 被更新的播放请求取代，不回投错误
 				}
-				_ = signal.Safe(func() {
+				_ = signal.safe(func() {
 					playing(false)
 					videoErr("缓冲代理建立失败：" + errText(err) + "。请检查网络或换一个片源")
 				})
@@ -485,7 +485,7 @@ func StartPlayAsync(raw, format string, th int) {
 			return // 旧请求迟到：不覆盖新请求的 videoSrc
 		}
 		markPlayStart()
-		_ = signal.Safe(func() {
+		_ = signal.safe(func() {
 			videoErr("")
 			videoSrc(src)
 			playing(true)
@@ -496,14 +496,14 @@ func StartPlayAsync(raw, format string, th int) {
 
 // SelectEpisodeAsync 选中一集。直链直接用；剧集页则抓该页提取视频源（优先 m3u8）
 // 再回投。epTitle 展示在舞台，idx 用于上一集/下一集定位。
-func SelectEpisodeAsync(ep sniffer.Episode, idx int) {
+pub func SelectEpisodeAsync(ep sniffer.Episode, idx int) {
 	if RecordDemoMode() {
 		RecordDemoSelectEpisode(idx)
 		return
 	}
 	beginPlayback()  // 切集：作废在途播放请求并释放上一集的多段缓冲
 	CancelFetch()    // 切集：取消上一集的全量下载，避免旧任务占带宽/CPU 拖住新集起播
-	_ = signal.Safe(func() {
+	_ = signal.safe(func() {
 		currentEp(idx)
 		epTitle(ep.Title)
 		videoSrc("")
@@ -514,7 +514,7 @@ func SelectEpisodeAsync(ep sniffer.Episode, idx int) {
 	})
 	if ep.IsDirect {
 		raw, format := ep.URL, ep.Format
-		_ = signal.Safe(func() {
+		_ = signal.safe(func() {
 			selectedURL(raw)
 			selectedLabel(ep.Title)
 			selectedFmt(strings.ToUpper(format))
@@ -529,7 +529,7 @@ func SelectEpisodeAsync(ep sniffer.Episode, idx int) {
 	go func() {
 		entries, err := ParsePage(ep.URL)
 		if err != nil || len(entries) == 0 {
-			_ = signal.Safe(func() {
+			_ = signal.safe(func() {
 				parseErr("第 " + strconv.Itoa(idx+1) + " 集未解析到视频源")
 			})
 			return
@@ -542,7 +542,7 @@ func SelectEpisodeAsync(ep sniffer.Episode, idx int) {
 			}
 		}
 		raw, format := chosen.URL, chosen.Format
-		_ = signal.Safe(func() {
+		_ = signal.safe(func() {
 			parseErr("")
 			selectedURL(raw)
 			selectedLabel(ep.Title)
@@ -557,7 +557,7 @@ func SelectEpisodeAsync(ep sniffer.Episode, idx int) {
 }
 
 // HlsDestFor 为 m3u8 URL 生成本地 mp4 落盘路径，确保目录存在。
-func HlsDestFor(raw string) string {
+pub func HlsDestFor(raw string) string {
 	dir := DownloadDir()
 	_ = os.MkdirAll(dir, 0o755)
 	return filepath.Join(dir, hlsLocalName(raw))
@@ -565,13 +565,13 @@ func HlsDestFor(raw string) string {
 
 // StartHLSFetch 走 HLS 并发下载 + ffmpeg 合并链路（GX: fetchHLS(...)）。
 // 通过 beginMediaTask 注册到统一取消生命周期（CancelFetch 可中断）。
-func StartHLSFetch(raw, dest string, threads int, cb func(FetchProgress)) {
+pub func StartHLSFetch(raw, dest string, threads int, cb func(FetchProgress)) {
 	ctx, _ := beginMediaTask()
 	FetchHLSCtx(ctx, raw, dest, threads, cb)
 }
 
 // DashDestFor 为 MPD URL 生成本地 mp4 落盘路径（复用 HLS 命名逻辑）。
-func DashDestFor(raw string) string {
+pub func DashDestFor(raw string) string {
 	dir := DownloadDir()
 	_ = os.MkdirAll(dir, 0o755)
 	return filepath.Join(dir, dashLocalName(raw))
@@ -579,13 +579,13 @@ func DashDestFor(raw string) string {
 
 // StartDASHFetch 走 DASH/MPD 并发下载 + ffmpeg 合并链路。
 // 通过 beginMediaTask 注册到统一取消生命周期（CancelFetch 可中断）。
-func StartDASHFetch(raw, dest string, threads int, cb func(FetchProgress)) {
+pub func StartDASHFetch(raw, dest string, threads int, cb func(FetchProgress)) {
 	ctx, _ := beginMediaTask()
 	FetchDASHCtx(ctx, raw, dest, threads, cb)
 }
 
 // PickStr 供 GX 代替三元表达式（GX 不支持 ?:）。
-func PickStr(cond bool, a, b string) string {
+pub func PickStr(cond bool, a, b string) string {
 	if cond {
 		return a
 	}
@@ -594,7 +594,7 @@ func PickStr(cond bool, a, b string) string {
 
 // ParseStageSub 解析中的 LoadingOrb 副标题：显示当前阶段与已耗时秒数（如「抓取页面 · 12s」）。
 // 阶段未回投时退回通用文案 msg。start 已耗时由 parseElapsed 信号驱动，解析结束归零不显示。
-func ParseStageSub(stage, elapsedSec string) string {
+pub func ParseStageSub(stage, elapsedSec string) string {
 	if stage == "" {
 		return "正在解析片源"
 	}
@@ -602,7 +602,7 @@ func ParseStageSub(stage, elapsedSec string) string {
 }
 
 // PlayPercent 返回进度条百分比：有真实播放进度时用它，否则回退快取进度。
-func PlayPercent(cur, dur, cache float64) int {
+pub func PlayPercent(cur, dur, cache float64) int {
 	if dur > 0 {
 		p := int(cur / dur * 100)
 		if p < 0 {
@@ -618,7 +618,7 @@ func PlayPercent(cur, dur, cache float64) int {
 
 // FmtTime 把秒数格式化为 mm:ss（超 1 小时用 h:mm:ss），供控制条时间显示。
 // VideoOverlayTitle 画面浮层主标题：优先剧集标题，其次片源标签。
-func VideoOverlayTitle(epTitle, label string) string {
+pub func VideoOverlayTitle(epTitle, label string) string {
 	if epTitle != "" {
 		return epTitle
 	}
@@ -626,7 +626,7 @@ func VideoOverlayTitle(epTitle, label string) string {
 }
 
 // VideoOverlaySubtitle 画面浮层副标题：有剧集时显示「第 N / M 集」，再拼格式。
-func VideoOverlaySubtitle(cur, total int, format string) string {
+pub func VideoOverlaySubtitle(cur, total int, format string) string {
 	sub := ""
 	if total > 0 {
 		n := cur + 1
@@ -644,7 +644,7 @@ func VideoOverlaySubtitle(cur, total int, format string) string {
 	return sub + " · " + format
 }
 
-func FmtTime(sec float64) string {
+pub func FmtTime(sec float64) string {
 	if sec < 0 {
 		sec = 0
 	}
@@ -660,7 +660,7 @@ func FmtTime(sec float64) string {
 
 // DemoEpisodes 离屏截图用的示例剧集（展示上一集/下一集与剧集网格）。
 // GX_DEMO_EPISODES 指定大于 0 时生成 N 集，用于真实窗口滚动验证（默认仍为 10 集）。
-func DemoEpisodes() []sniffer.Episode {
+pub func DemoEpisodes() []sniffer.Episode {
 	n := 10
 	if v := os.Getenv("GX_DEMO_EPISODES"); v != "" {
 		if k, err := strconv.Atoi(v); err == nil && k > 0 {
@@ -678,7 +678,7 @@ func DemoEpisodes() []sniffer.Episode {
 }
 
 // DemoEntries 离屏截图用的示例候选。
-func DemoEntries() []sniffer.Entry {
+pub func DemoEntries() []sniffer.Entry {
 	return []sniffer.Entry{
 		{URL: "https://cdn.example.com/videos/sample.mp4", Format: "mp4", Source: "video", Label: "sample.mp4"},
 		{URL: "https://cdn.example.com/live/index.m3u8", Format: "m3u8", Source: "source", Label: "index.m3u8"},
@@ -687,7 +687,7 @@ func DemoEntries() []sniffer.Entry {
 
 // DemoVideoURL 返回用于演示/离屏截图的本地样片路径（GX_DEMO_VIDEO 指定）。
 // 离屏模式下让 <video> 节点真实出现在场景树，便于验证 16:9 舞台布局。
-func DemoVideoURL() string { return os.Getenv("GX_DEMO_VIDEO") }
+pub func DemoVideoURL() string { return os.Getenv("GX_DEMO_VIDEO") }
 
 // ---- 录制演示模式（GX_RECORD_DEMO）----
 //
@@ -698,7 +698,7 @@ func DemoVideoURL() string { return os.Getenv("GX_DEMO_VIDEO") }
 // 样片路径由 GX_RECORD_EP1 / GX_RECORD_EP50 指定；未设置时本模式不生效。
 const recordDemoTitle = "牧神记"
 
-func RecordDemoMode() bool {
+pub func RecordDemoMode() bool {
 	return os.Getenv("GX_RECORD_DEMO") != ""
 }
 
@@ -710,7 +710,7 @@ func recordSample(ep int) string {
 }
 
 // RecordDemoInit 在真实窗口下注入一整套「已解析出片源」的演示状态，并起播指定集。
-func RecordDemoInit() {
+pub func RecordDemoInit() {
 	ep1, ep50 := recordSample(1), recordSample(50)
 	if ep1 == "" && ep50 == "" {
 		return
@@ -727,7 +727,7 @@ func RecordDemoInit() {
 	if src == "" {
 		src = ep1
 	}
-	_ = signal.Safe(func() {
+	_ = signal.safe(func() {
 		pageURL("https://www.omofuna.com/anime/4d99d345ec44951e827d6ea1/play/1/50.html")
 		mediaTitle(recordDemoTitle)
 		candidates([]sniffer.Entry{{URL: src, Format: "mp4", Source: "video", Label: "牧神记 · 第50集"}})
@@ -763,7 +763,7 @@ func RecordDemoInit() {
 }
 
 // RecordDemoSelectEpisode 演示模式下切集：只换本地样片 + 标题，不走网络解析。
-func RecordDemoSelectEpisode(idx int) {
+pub func RecordDemoSelectEpisode(idx int) {
 	src := recordSample(idx + 1)
 	if src == "" {
 		src = recordSample(50)
@@ -772,7 +772,7 @@ func RecordDemoSelectEpisode(idx int) {
 		return
 	}
 	label := fmt.Sprintf("第%d集", idx+1)
-	_ = signal.Safe(func() {
+	_ = signal.safe(func() {
 		currentEp(idx)
 		epTitle(label)
 		selectedLabel(label)
@@ -780,7 +780,7 @@ func RecordDemoSelectEpisode(idx int) {
 		playing(false)
 	})
 	time.Sleep(350 * time.Millisecond)
-	_ = signal.Safe(func() {
+	_ = signal.safe(func() {
 		videoSrc(src)
 		playing(true)
 	})
@@ -807,18 +807,18 @@ var (
 
 // aiProbe 是 ai_upscale.py --probe 返回的环境快照。
 type aiProbe struct {
-	Python    string  `json:"python"`
-	Torch     string  `json:"torch"`
-	CUDA      bool    `json:"cuda"`
-	Device    string  `json:"device"`
-	VRAMGB    float64 `json:"vram_gb"`
-	DepsOk    bool    `json:"deps_ok"`    // torch/pillow/numpy 是否齐全
-	DepsError string  `json:"deps_error"` // 缺依赖原因（如 No module named 'torch'）
-	Model     bool    `json:"model"`
-	ModelPath string  `json:"model_path"`
-	FFmpeg    bool    `json:"ffmpeg"`
-	FFprobe   bool    `json:"ffprobe"`
-	Error     string  `json:"error"`
+	pub Python    string  `json:"python"`
+	pub Torch     string  `json:"torch"`
+	pub CUDA      bool    `json:"cuda"`
+	pub Device    string  `json:"device"`
+	pub VRAMGB    float64 `json:"vram_gb"`
+	pub DepsOk    bool    `json:"deps_ok"`    // torch/pillow/numpy 是否齐全
+	pub DepsError string  `json:"deps_error"` // 缺依赖原因（如 No module named 'torch'）
+	pub Model     bool    `json:"model"`
+	pub ModelPath string  `json:"model_path"`
+	pub FFmpeg    bool    `json:"ffmpeg"`
+	pub FFprobe   bool    `json:"ffprobe"`
+	pub Error     string  `json:"error"`
 }
 
 // findPython 找一个能用的 python 解释器。
@@ -859,7 +859,7 @@ func aiScript() string {
 }
 
 // AIDestFor 由本地缓存路径生成超清文件路径（同名加 .ai2x 后缀）。
-func AIDestFor(src string) string {
+pub func AIDestFor(src string) string {
 	ext := filepath.Ext(src)
 	base := strings.TrimSuffix(src, ext)
 	return base + ".ai2x" + ext
@@ -867,7 +867,7 @@ func AIDestFor(src string) string {
 
 // AISourceFile 返回当前可用于超分的本地文件：优先 videoPath（已缓存），
 // 回退 videoSrc 若是本地绝对路径。返回空串表示还没有本地片源。
-func AISourceFile() string {
+pub func AISourceFile() string {
 	for _, p := range []string{videoPath(), videoSrc()} {
 		if p != "" && filepath.IsAbs(p) {
 			if st, err := os.Stat(p); err == nil && st.Size() > 0 {
@@ -880,7 +880,7 @@ func AISourceFile() string {
 
 // StartAIUpscale 探测环境并启动超分。整个流程在后台 goroutine 里跑，
 // 所有 UI 回投经 signal.Safe 投递到 UI 线程。
-func StartAIUpscale() {
+pub func StartAIUpscale() {
 	aiMu.Lock()
 	if aiCmd != nil {
 		aiMu.Unlock()
@@ -891,14 +891,14 @@ func StartAIUpscale() {
 	py := findPython()
 	script := aiScript()
 	if py == "" || script == "" {
-		_ = signal.Safe(func() {
+		_ = signal.safe(func() {
 			aiState("error")
 			aiMsg("未找到 Python 或 ai_upscale.py（需 Python3 + torch）")
 		})
 		return
 	}
 
-	_ = signal.Safe(func() {
+	_ = signal.safe(func() {
 		aiState("probing")
 		aiProgress(0)
 		aiMsg("正在探测 GPU 与模型…")
@@ -933,10 +933,10 @@ func downloadAIModel(py, script string) bool {
 		ln := strings.TrimSpace(scanner.Text())
 		if strings.HasPrefix(ln, "PROGRESS ") {
 			pct, _ := strconv.Atoi(strings.TrimSpace(strings.TrimPrefix(ln, "PROGRESS ")))
-			_ = signal.Safe(func() { aiProgress(pct / 4) }) // 下载占前 25% 观感
+			_ = signal.safe(func() { aiProgress(pct / 4) }) // 下载占前 25% 观感
 		} else if strings.HasPrefix(ln, "INFO ") {
 			msg := strings.TrimPrefix(ln, "INFO ")
-			_ = signal.Safe(func() { aiMsg(msg) })
+			_ = signal.safe(func() { aiMsg(msg) })
 		} else if strings.HasPrefix(ln, "DONE ") {
 			ok = true
 		} else if strings.HasPrefix(ln, "ERROR ") {
@@ -951,13 +951,13 @@ func downloadAIModel(py, script string) bool {
 		postAIError("模型下载失败: " + firstLine(errMsg))
 		return false
 	}
-	_ = signal.Safe(func() { aiMsg("模型就绪") })
+	_ = signal.safe(func() { aiMsg("模型就绪") })
 	return true
 }
 
 // InstallAIDeps 一键安装 torch/pillow/numpy。安装成功后自动重跑探测与超分，
 // 让用户点一次按钮就走完「安装 → 超分 → 播放」全流程。
-func InstallAIDeps() {
+pub func InstallAIDeps() {
 	aiMu.Lock()
 	if aiCmd != nil {
 		aiMu.Unlock()
@@ -970,7 +970,7 @@ func InstallAIDeps() {
 		return
 	}
 
-	_ = signal.Safe(func() {
+	_ = signal.safe(func() {
 		aiState("installing")
 		aiProgress(15)
 		aiMsg("正在安装 AI 运行时（torch 约 1-2GB）…")
@@ -1000,10 +1000,10 @@ func InstallAIDeps() {
 			ln := strings.TrimSpace(scanner.Text())
 			if strings.HasPrefix(ln, "PROGRESS ") {
 				pct, _ := strconv.Atoi(strings.TrimSpace(strings.TrimPrefix(ln, "PROGRESS ")))
-				_ = signal.Safe(func() { aiProgress(pct) })
+				_ = signal.safe(func() { aiProgress(pct) })
 			} else if strings.HasPrefix(ln, "INFO ") {
 				msg := strings.TrimPrefix(ln, "INFO ")
-				_ = signal.Safe(func() { aiMsg(msg) })
+				_ = signal.safe(func() { aiMsg(msg) })
 			} else if strings.HasPrefix(ln, "DONE ") {
 				ok = true
 			} else if strings.HasPrefix(ln, "ERROR ") {
@@ -1019,7 +1019,7 @@ func InstallAIDeps() {
 			postAIError("安装失败: " + firstLine(errMsg))
 			return
 		}
-		_ = signal.Safe(func() {
+		_ = signal.safe(func() {
 			aiState("idle")
 			aiMsg("AI 运行时就绪，正在开始超分…")
 		})
@@ -1055,7 +1055,7 @@ func runAIUpscale(py, script string) {
 	}
 	// torch/pillow/numpy 缺失：不报错，回投 needinstall 让按钮变成「一键安装」。
 	if !pr.DepsOk {
-		_ = signal.Safe(func() {
+		_ = signal.safe(func() {
 			aiState("needinstall")
 			aiProgress(0)
 			aiMsg("缺少 AI 运行时（torch）：点按钮一键安装，约 1-2GB")
@@ -1064,7 +1064,7 @@ func runAIUpscale(py, script string) {
 	}
 	// 模型缺失：自动下载（分块 + 断点续传），用户机器首次使用时无感准备。
 	if !pr.Model {
-		_ = signal.Safe(func() {
+		_ = signal.safe(func() {
 			aiState("probing")
 			aiMsg("首次使用：正在下载 AI 模型（约 64MB）…")
 		})
@@ -1076,7 +1076,7 @@ func runAIUpscale(py, script string) {
 	if !pr.CUDA {
 		devName = "CPU（无 CUDA，超分较慢）"
 	}
-	_ = signal.Safe(func() {
+	_ = signal.safe(func() {
 		aiDevice(devName)
 		aiMsg("设备: " + devName)
 	})
@@ -1111,7 +1111,7 @@ func runAIUpscale(py, script string) {
 	aiCmd = cmd
 	aiMu.Unlock()
 
-	_ = signal.Safe(func() {
+	_ = signal.safe(func() {
 		aiState("running")
 		aiProgress(0)
 		aiMsg("AI 超分中 · " + devName)
@@ -1126,10 +1126,10 @@ func runAIUpscale(py, script string) {
 		ln := strings.TrimSpace(scanner.Text())
 		if strings.HasPrefix(ln, "PROGRESS ") {
 			pct, _ := strconv.Atoi(strings.TrimSpace(strings.TrimPrefix(ln, "PROGRESS ")))
-			_ = signal.Safe(func() { aiProgress(pct) })
+			_ = signal.safe(func() { aiProgress(pct) })
 		} else if strings.HasPrefix(ln, "INFO ") {
 			msg := strings.TrimPrefix(ln, "INFO ")
-			_ = signal.Safe(func() { aiMsg(msg) })
+			_ = signal.safe(func() { aiMsg(msg) })
 		} else if strings.HasPrefix(ln, "DONE ") {
 			donePath = strings.TrimSpace(strings.TrimPrefix(ln, "DONE "))
 		} else if strings.HasPrefix(ln, "ERROR ") {
@@ -1147,7 +1147,7 @@ func runAIUpscale(py, script string) {
 	}
 	if donePath == "" {
 		// 被取消（进程被 kill）时静默回到 idle
-		_ = signal.Safe(func() {
+		_ = signal.safe(func() {
 			if aiState() == "running" {
 				aiState("idle")
 				aiMsg("已取消超分")
@@ -1160,7 +1160,7 @@ func runAIUpscale(py, script string) {
 
 // aiSwitchTo 超分完成后切换播放源到超清文件。
 func aiSwitchTo(path, msg string) {
-	_ = signal.Safe(func() {
+	_ = signal.safe(func() {
 		videoSrc(path)
 		aiState("done")
 		aiProgress(100)
@@ -1174,21 +1174,21 @@ func aiSwitchTo(path, msg string) {
 }
 
 // CancelAIUpscale 终止正在进行的超分进程。
-func CancelAIUpscale() {
+pub func CancelAIUpscale() {
 	aiMu.Lock()
 	cmd := aiCmd
 	aiMu.Unlock()
 	if cmd != nil && cmd.Process != nil {
 		_ = cmd.Process.Kill()
 	}
-	_ = signal.Safe(func() {
+	_ = signal.safe(func() {
 		aiState("idle")
 		aiMsg("已取消超分")
 	})
 }
 
 func postAIError(msg string) {
-	_ = signal.Safe(func() {
+	_ = signal.safe(func() {
 		aiState("error")
 		aiMsg(msg)
 	})
@@ -1245,7 +1245,7 @@ func playSessionValid(token int64) bool { return playSeq.Load() == token }
 // 建立失败返回空串，由调用方回退远端直连，保证不因缓冲能力缺失而播不了。
 // 直接调用（无 beginPlayback 会话）时以「进入时的序号」为令牌：期间若有新播放
 // 请求，本次代理在完成时自动作废。
-func StartStreamProxy(raw string, threads int) (string, error) {
+pub func StartStreamProxy(raw string, threads int) (string, error) {
 	return startProxyFor(playSeq.Load(), raw, threads)
 }
 
@@ -1298,7 +1298,7 @@ func startProxyFor(token int64, raw string, threads int) (string, error) {
 }
 
 // CloseStreamProxy 关闭当前代理（切集/换源时调用），释放缓冲与连接。
-func CloseStreamProxy() {
+pub func CloseStreamProxy() {
 	proxyMu.Lock()
 	defer proxyMu.Unlock()
 	if activeProxy != nil {
@@ -1312,7 +1312,7 @@ func CloseStreamProxy() {
 var activeTask *download.Task
 
 // DestFor 根据 URL 推断本地落盘路径（~/Videos/VidPeek/<文件名>），确保目录存在。
-func DestFor(raw string) string {
+pub func DestFor(raw string) string {
 	name := "video.mp4"
 	if u, err := url.Parse(raw); err == nil {
 		base := filepath.Base(u.Path)
@@ -1330,7 +1330,7 @@ func DestFor(raw string) string {
 }
 
 // DownloadDir 返回下载目录，可用 GX_DOWNLOAD_DIR 覆盖。
-func DownloadDir() string {
+pub func DownloadDir() string {
 	if d := os.Getenv("GX_DOWNLOAD_DIR"); d != "" {
 		return d
 	}
@@ -1342,7 +1342,7 @@ func DownloadDir() string {
 }
 
 // StartFetch 启动多线程下载。回调在 worker 线程触发，GX 侧用 Signal.safe 回投。
-func StartFetch(raw, dest string, threads int, cb func(FetchProgress)) {
+pub func StartFetch(raw, dest string, threads int, cb func(FetchProgress)) {
 	if activeTask != nil {
 		activeTask.Cancel()
 	}
@@ -1403,20 +1403,20 @@ func humanBytes(n int64) string {
 }
 
 // CancelFetch / PauseFetch / ResumeFetch 命令式控制（GX: cancelFetch() 等）。
-func CancelFetch() {
+pub func CancelFetch() {
 	if activeTask != nil {
 		activeTask.Cancel()
 	}
 	cancelMediaTask() // HLS/DASH 链路同样接入取消生命周期
 }
 
-func PauseFetch() {
+pub func PauseFetch() {
 	if activeTask != nil {
 		activeTask.Pause()
 	}
 }
 
-func ResumeFetch() {
+pub func ResumeFetch() {
 	if activeTask != nil {
 		activeTask.Resume()
 	}
@@ -1427,13 +1427,13 @@ func ResumeFetch() {
 var vidHandle *scene.VideoHandle
 var audHandle *scene.AudioHandle
 
-func BindVideo(el *scene.Element) { vidHandle = el.GetVideo() }
+pub func BindVideo(el *scene.Element) { vidHandle = el.GetVideo() }
 
 // BindAudio 绑定同源 audio 节点。video 原语只解 rawvideo 画面、无音频输出，
 // 声音由 audio 节点经 ffmpeg 直出平台音频设备；两者控制必须同步。
-func BindAudio(el *scene.Element) { audHandle = el.GetAudio() }
+pub func BindAudio(el *scene.Element) { audHandle = el.GetAudio() }
 
-func VideoPlay() {
+pub func VideoPlay() {
 	if vidHandle != nil {
 		vidHandle.Play()
 	}
@@ -1441,7 +1441,7 @@ func VideoPlay() {
 		audHandle.Play()
 	}
 }
-func VideoPause() {
+pub func VideoPause() {
 	if vidHandle != nil {
 		vidHandle.Pause()
 	}
@@ -1449,7 +1449,7 @@ func VideoPause() {
 		audHandle.Pause()
 	}
 }
-func VideoReplay() {
+pub func VideoReplay() {
 	if vidHandle != nil {
 		vidHandle.Stop()
 		vidHandle.Play()
@@ -1471,7 +1471,7 @@ var gSeekWin *rb.Window
 
 // VideoSeek 跳到指定秒数（video 原语按 seek-to 重建解码器），并同步 audio 节点，
 // 作为 GX 侧 seek 的统一入口。
-func VideoSeek(sec float64) {
+pub func VideoSeek(sec float64) {
 	if vidHandle != nil {
 		vidHandle.Seek(sec)
 	}
@@ -1482,7 +1482,7 @@ func VideoSeek(sec float64) {
 
 // VideoSeekAtX 把点击的窗口 x 坐标换算成进度条 0..1 比例：按 testid=seekbar
 // 找到进度条布局盒 (bx,bw)，ratio=(x-bx)/bw，钳制到 [0,1]。找不到盒子时回退 0。
-func VideoSeekAtX(x float64) float64 {
+pub func VideoSeekAtX(x float64) float64 {
 	w := gSeekWin
 	if w == nil {
 		return 0
@@ -1511,49 +1511,49 @@ func VideoSeekAtX(x float64) float64 {
 
 // ---- 离屏 / 启动 ----
 
-func OffscreenMode() bool { return os.Getenv("GX_OFFSCREEN") != "" }
+pub func OffscreenMode() bool { return os.Getenv("GX_OFFSCREEN") != "" }
 
 // DemoScenario 离屏截图的错误场景注入：GX_DEMO_SCENARIO=parse_error（解析失败
 // 卡片）/ no_result（未发现视频卡片）/ 空 = 默认演示数据。供 UI 错误态截图回归。
-func DemoScenario() string { return os.Getenv("GX_DEMO_SCENARIO") }
+pub func DemoScenario() string { return os.Getenv("GX_DEMO_SCENARIO") }
 
 // ---- 强类型 widget 构造（GX JSX 无法识别外部 Go 包的 struct props，改在 Go 侧构造）----
 
 // Ico 构造内置矢量图标（play/pause/bolt/link/waveform…），替代廉价的字符符号。
 // widgets.Icon 走强类型 IconProps：name/color 等字符串字段是 signal.Signal[string]，
 // 静态值用 signal.New 构造；parseIconProps 会直接调用 Color()/Tone()，故全部Signal字段须非 nil。
-func Ico(name, size, color string) *scene.Instance {
+pub func Ico(name, size, color string) *scene.Instance {
 	return widgets.Icon(widgets.IconProps{
-		Name:  signal.New(name),
+		Name:  signal.new(name),
 		Size:  size,
-		Color: signal.New(color),
-		Src:   signal.New(""),
-		Tone:  signal.New(""),
+		Color: signal.new(color),
+		Src:   signal.new(""),
+		Tone:  signal.new(""),
 	})
 }
 
 // IcoPlay / IcoPause 是静态图标实例，供 GX 在播放状态分支里择一渲染
 // （图标名在构建期就要确定，不能用信号动态切换）。
-func IcoPlay() *scene.Instance  { return Ico("play", "16", "#f5f5f7") }
-func IcoPause() *scene.Instance { return Ico("pause", "16", "#f5f5f7") }
+pub func IcoPlay() *scene.Instance  { return Ico("play", "16", "#f5f5f7") }
+pub func IcoPause() *scene.Instance { return Ico("pause", "16", "#f5f5f7") }
 
 // IcoSVG 从原始 SVG 文本构造矢量图标（用于内置图标集没有的主流图标）。
 // widgets.Icon 的 src 分支会把 currentColor 替换为 color。
-func IcoSVG(svg, size, color string) *scene.Instance {
+pub func IcoSVG(svg, size, color string) *scene.Instance {
 	return widgets.Icon(widgets.IconProps{
-		Src:   signal.New(svg),
+		Src:   signal.new(svg),
 		Size:  size,
-		Color: signal.New(color),
-		Name:  signal.New(""),
-		Tone:  signal.New(""),
+		Color: signal.new(color),
+		Name:  signal.new(""),
+		Tone:  signal.new(""),
 	})
 }
 
 // IcoFullscreen / IcoExitFullscreen 是主流「四角对角箭头」全屏图标的静态实例，
 // 供全屏按钮按状态择一渲染（进入=箭头向外，退出=箭头向内）。
-func IcoFullscreen() *scene.Instance     { return IcoSVG(svgFullscreenEnter, "15", "#f5f5f7") }
-func IcoExitFullscreen() *scene.Instance { return IcoSVG(svgFullscreenExit, "15", "#f5f5f7") }
-func IcoAI() *scene.Instance             { return IcoSVG(svgAISparkles, "14", "#f5f5f7") }
+pub func IcoFullscreen() *scene.Instance     { return IcoSVG(svgFullscreenEnter, "15", "#f5f5f7") }
+pub func IcoExitFullscreen() *scene.Instance { return IcoSVG(svgFullscreenExit, "15", "#f5f5f7") }
+pub func IcoAI() *scene.Instance             { return IcoSVG(svgAISparkles, "14", "#f5f5f7") }
 
 // gPlaySec 由 startVideoProgressLoop 每 200ms 写入后端实时播放进度（秒）。
 // 变速需要重建解码进程，重建用 spec.seek 旧值；若不变速前先把当前进度写进
@@ -1595,7 +1595,7 @@ func checkPlayWatchdog(hasVideo bool, duration float64) {
 		return
 	}
 	fmt.Println("[play] 起播看门狗超时 -> 显示提示")
-	_ = signal.Safe(func() {
+	_ = signal.safe(func() {
 		videoErr("视频长时间未出画面：片源响应过慢或已失效，请重试或换一个片源")
 	})
 }
@@ -1612,7 +1612,7 @@ func currentPlaySec() float64 {
 // VideoRate 通过 ref 设置倍速（音画同步），同时驱动 video 与 audio 节点。
 // 变速前先用实时进度锚定 seek-to：seek-to 与 playback-rate 在同一帧批量提交
 // 给后端，只触发一次重建，从原位置继续播放，进度不回退。
-func VideoRate(r float64) {
+pub func VideoRate(r float64) {
 	cur := currentPlaySec()
 	if vidHandle != nil {
 		if cur > 0 {
@@ -1640,7 +1640,7 @@ var rateStepIdx = 3
 
 // VideoRateStep 按 delta 档位切换倍速并返回新值；越界钳制在两端。
 // GX 侧只需把返回值写回 rate signal 即可同步显示，避免 GX 重复实现档位逻辑。
-func VideoRateStep(delta int) float64 {
+pub func VideoRateStep(delta int) float64 {
 	rateStepIdx += delta
 	if rateStepIdx < 0 {
 		rateStepIdx = 0
@@ -1654,44 +1654,44 @@ func VideoRateStep(delta int) float64 {
 }
 
 // VideoRateReset 回到 1× 并返回 1.0。
-func VideoRateReset() float64 {
+pub func VideoRateReset() float64 {
 	rateStepIdx = 3
 	VideoRate(1.0)
 	return 1.0
 }
 
 // Btn 构造预制按钮。variant: primary/secondary/ghost/danger。
-func Btn(label, variant string, onClick func()) *scene.Instance {
+pub func Btn(label, variant string, onClick func()) *scene.Instance {
 	return widgets.Button(widgets.ButtonProps{
-		Label:   signal.New(label),
-		Variant: signal.New(variant),
-		Width:   signal.New(""),
-		Height:  signal.New(""),
-		Icon:    signal.New(""),
+		Label:   signal.new(label),
+		Variant: signal.new(variant),
+		Width:   signal.new(""),
+		Height:  signal.new(""),
+		Icon:    signal.new(""),
 		OnClick: scene.Handler(func(ctx scene.EventContext) { onClick() }),
 	})
 }
 
 // UrlInput 构造绑定到 pageURL signal 的预制输入框（保留 IME/焦点接线）。
-func UrlInput() *scene.Instance {
+pub func UrlInput() *scene.Instance {
 	return widgets.Input(widgets.InputProps{
-		Id:          signal.New("url-input"),
-		Value:       pageURL,
-		Placeholder: signal.New("https://example.com/post/123"),
-		Width:       signal.New("100%"),
-		Tone:        signal.New("primary"),
-		Icon:        signal.New(""),
+		Id:          signal.new("url-input"),
+		Value:       signal.computed[string](func() string { return pageURL }),
+		Placeholder: signal.new("https://example.com/post/123"),
+		Width:       signal.new("100%"),
+		Tone:        signal.new("primary"),
+		Icon:        signal.new(""),
 		OnInput:     widgets.BindInput(func(s string) { pageURL(s) }),
 	})
 }
 
 // ProgressBar 构造绑定到下载百分比的预制进度条。pct 传 getter 保持响应式。
-func ProgressBar(pct func() int, label func() string) *scene.Instance {
+pub func ProgressBar(pct func() int, label func() string) *scene.Instance {
 	return widgets.Progress(widgets.ProgressProps{
-		Value: signal.Computed(pct),
-		Width: signal.New("100%"),
-		Tone:  signal.New("primary"),
-		Label: signal.Computed(label),
+		Value: signal.computed(pct),
+		Width: signal.new("100%"),
+		Tone:  signal.new("primary"),
+		Label: signal.computed(label),
 	})
 }
 
@@ -1703,7 +1703,7 @@ func bootMark(label string, since time.Time) {
 }
 
 // Launch 是 GX main 调用的唯一入口：解析 -offscreen 分支，否则装配 Rust 后端并跑主循环。
-func Launch(build func() any) {
+pub func Launch(build func() any) {
 	bootT0 := time.Now()
 	offscreen := flag.Bool("offscreen", false, "离屏渲染真实场景树并输出截图")
 	outDir := flag.String("out", ".", "离屏输出目录")
@@ -1812,14 +1812,14 @@ func Launch(build func() any) {
 			// 由 GX 在舞台覆盖「播放失败 + 重试」，不再对黑屏无从判断。
 			if ev.Text == "error" {
 				fmt.Println("[play] videostate=error -> 显示播放失败提示")
-				_ = signal.Safe(func() {
+				_ = signal.safe(func() {
 					videoErr("视频解码失败：片源不可达或格式不受支持，请重试或换一个片源")
 				})
 			}
 		case "videotime":
 			// 收到时间更新说明已成功出帧，清掉此前的失败/超时提示（幂等）。
 			if videoErr() != "" {
-				_ = signal.Safe(func() { videoErr("") })
+				_ = signal.safe(func() { videoErr("") })
 			}
 		case "click":
 			if nd := findNode(appWin, ev.NodeID); nd != nil {
@@ -1856,7 +1856,7 @@ func Launch(build func() any) {
 	if os.Getenv("GX_DEMO_WAIT") != "" {
 		go func() {
 			time.Sleep(300 * time.Millisecond)
-			_ = signal.Safe(func() {
+			_ = signal.safe(func() {
 				pageURL("https://example.com/anime/play/1.html")
 				parsing(true)
 				parseMsg("正在解析片源…")
@@ -1870,7 +1870,7 @@ func Launch(build func() any) {
 		go func() {
 			time.Sleep(1200 * time.Millisecond)
 			markPlayStart() // 起播看门狗打点（坏源也能触发失败提示）
-			_ = signal.Safe(func() {
+			_ = signal.safe(func() {
 				videoErr("")
 				videoSrc(demoVideo)
 				playing(true)
@@ -1891,7 +1891,7 @@ func Launch(build func() any) {
 				}
 				fmt.Printf("[seek-demo] -> %.1fs\n", sec)
 				VideoSeek(sec) // 视频+音频同时重建解码，保持同步
-				_ = signal.Safe(func() { playTime(sec) })
+				_ = signal.safe(func() { playTime(sec) })
 				time.Sleep(6000 * time.Millisecond)
 			}
 		}()
@@ -1923,7 +1923,7 @@ func Launch(build func() any) {
 				delta := nearest(r) - rateStepIdx
 				got := VideoRateStep(delta)
 				fmt.Printf("[rate-demo] target=%.2f -> %.2f×\n", r, got)
-				_ = signal.Safe(func() { rate(got) })
+				_ = signal.safe(func() { rate(got) })
 				time.Sleep(7000 * time.Millisecond)
 			}
 		}()
@@ -1962,7 +1962,7 @@ func startVideoProgressLoop(a *app.App, win *rb.Window) {
 			}
 			id := findVideoNodeID(a.Instance().Root())
 			if id == scene.NoNode {
-				_ = signal.Safe(func() {
+				_ = signal.safe(func() {
 					playTime(0)
 					playDuration(0)
 					if lastBuf {
@@ -1996,7 +1996,7 @@ func startVideoProgressLoop(a *app.App, win *rb.Window) {
 		} else {
 			stallSince = time.Time{}
 		}
-		_ = signal.Safe(func() {
+		_ = signal.safe(func() {
 			playTime(st.CurrentTime)
 			playDuration(st.Duration)
 			if buf != lastBuf {
@@ -2017,7 +2017,7 @@ func startWindowSizeLoop(win *rb.Window) {
 		lastW, lastH := win.DebugWindowSize()
 		lastFS := fullscreenState
 		vw, vh := StageVideoSize(lastW, lastH)
-		_ = signal.Safe(func() {
+		_ = signal.safe(func() {
 			winW(lastW)
 			winH(lastH)
 			videoW(vw)
@@ -2036,7 +2036,7 @@ func startWindowSizeLoop(win *rb.Window) {
 			lastW, lastH, lastFS = w, h, fs
 			vw, vh := StageVideoSize(w, h)
 			nw, nh, nvw, nvh := w, h, vw, vh
-			_ = signal.Safe(func() {
+			_ = signal.safe(func() {
 				winW(nw)
 				winH(nh)
 				videoW(nvw)
@@ -2155,7 +2155,7 @@ func handleInputKey(win *rb.Window, a *app.App, ev rb.InputEvent) {
 	// 全屏切换（ESC 被后端硬编码为退出应用，F11 用于全屏）。只响应按下沿。
 	if key == "F11" && ev.Event != "repeat" {
 		on := ToggleFullscreen()
-		_ = signal.Safe(func() { fullscreen(on) })
+		_ = signal.safe(func() { fullscreen(on) })
 		return
 	}
 
@@ -2327,7 +2327,7 @@ func startDragScroll(dir int) {
 			case <-ch:
 				return
 			case <-ticker.C:
-				_ = signal.Safe(func() {
+				_ = signal.safe(func() {
 					// 只处理当前仍生效的这一轮滚动，避免旧 ticker 的迟到投递改状态。
 					if inputDrag.scrollDir != d || inputDrag.stopCh != ch {
 						return

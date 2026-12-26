@@ -41,7 +41,7 @@ var (
 
 // ResolveMaccms 尝试解析苹果 CMS 加密播放链路；pageBody 是页面 HTML。
 // 返回解密后的直链候选；非此类站点或任一步失败返回 nil。
-func ResolveMaccms(pageURL string, pageBody []byte, opts Options) []Entry {
+pub func ResolveMaccms(pageURL string, pageBody []byte, opts Options) []Entry {
 	htmlText := string(pageBody)
 
 	// 1) player_aaaa

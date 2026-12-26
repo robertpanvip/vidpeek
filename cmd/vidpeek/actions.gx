@@ -76,7 +76,7 @@ func nextEp() { selectEp(currentEp + 1) }
 
 // applyFetch 统一处理下载/HLS 回投的进度快照。dest 在完成时装载到本地播放。
 func applyFetch(p FetchProgress, dest string) {
-    if p.state == "done" {
+    if p.State == "done" {
         dlState = "done"
         dlPercent = 100
         dlSpeed = ""
@@ -88,18 +88,18 @@ func applyFetch(p FetchProgress, dest string) {
         }
         return
     }
-    if p.state == "error" {
+    if p.State == "error" {
         dlState = "error"
         dlErr = p.errMsg
         return
     }
-    if p.state == "canceled" {
+    if p.State == "canceled" {
         dlState = "idle"
         dlPercent = 0
         dlBytes = "已取消"
         return
     }
-    if p.state == "paused" {
+    if p.State == "paused" {
         dlState = "paused"
         return
     }

@@ -27,8 +27,8 @@ const browserWait = 6 * time.Second
 
 // browserScanResult 是注入脚本从页面读回的一轮结果。
 type browserScanResult struct {
-	Videos []string `json:"videos"`
-	Frames []string `json:"frames"`
+	pub Videos []string `json:"videos"`
+	pub Frames []string `json:"frames"`
 }
 
 // browserCollector 线程安全地汇总多轮扫描结果。

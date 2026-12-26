@@ -20,22 +20,22 @@ import (
 )
 
 // Entry 是一条解析出的视频候选。
-type Entry struct {
-	URL    string `json:"url"`    // 绝对地址（已把相对链接基于页面 URL 解析）
-	Format string `json:"format"` // mp4 / m3u8 / webm / mov / m4v / other
-	Source string `json:"source"` // 提取来源：video / source / link / inline / manifest
-	Label  string `json:"label"`  // 简短展示名（文件名或域名）
+pub type Entry struct {
+	pub URL    string `json:"url"`    // 绝对地址（已把相对链接基于页面 URL 解析）
+	pub Format string `json:"format"` // mp4 / m3u8 / webm / mov / m4v / other
+	pub Source string `json:"source"` // 提取来源：video / source / link / inline / manifest
+	pub Label  string `json:"label"`  // 简短展示名（文件名或域名）
 }
 
 // Option 抓取选项。
-type Options struct {
-	Timeout   time.Duration      // 单次请求超时，<=0 用 12s
-	MaxBytes  int64              // 最多读取的 HTML 字节数，<=0 用 8MiB
-	UserAgent string             // 自定义 UA，空用默认浏览器 UA
-	Header    map[string]string  // 附加请求头
-	Client    *http.Client       // 自定义 client，nil 用默认
-	Browser   bool               // 是否启用内嵌浏览器兜底（Windows 用系统 WebView2，其它平台降级为无）
-	OnStage   func(stage string) // 解析阶段回调（可选）：抓取页面/分析页面/浏览器渲染，供 UI 显示分段进度
+pub type Options struct {
+	pub Timeout   time.Duration      // 单次请求超时，<=0 用 12s
+	pub MaxBytes  int64              // 最多读取的 HTML 字节数，<=0 用 8MiB
+	pub UserAgent string             // 自定义 UA，空用默认浏览器 UA
+	pub Header    map[string]string  // 附加请求头
+	pub Client    *http.Client       // 自定义 client，nil 用默认
+	pub Browser   bool               // 是否启用内嵌浏览器兜底（Windows 用系统 WebView2，其它平台降级为无）
+	pub OnStage   func(stage string) // 解析阶段回调（可选）：抓取页面/分析页面/浏览器渲染，供 UI 显示分段进度
 }
 
 // 视频文件扩展名 → 规范格式名。
@@ -58,7 +58,7 @@ var (
 const defaultUA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36"
 
 // Fetch 抓取 pageURL 并解析出视频候选，按「标签 > 内联直链 > 清单」优先级去重排序。
-func Fetch(pageURL string, opts Options) ([]Entry, error) {
+pub func Fetch(pageURL string, opts Options) ([]Entry, error) {
 	if strings.TrimSpace(pageURL) == "" {
 		return nil, fmt.Errorf("sniffer: 页面 URL 为空")
 	}
@@ -87,7 +87,7 @@ func Fetch(pageURL string, opts Options) ([]Entry, error) {
 }
 
 // Extract 从 HTML 文本里提取视频候选；baseURL 用于把相对链接绝对化。
-func Extract(htmlText, baseURL string) []Entry {
+pub func Extract(htmlText, baseURL string) []Entry {
 	base, err := url.Parse(baseURL)
 	if err != nil {
 		base = &url.URL{}
@@ -150,7 +150,7 @@ func Extract(htmlText, baseURL string) []Entry {
 }
 
 // ExtractDirect 判断输入本身是否是视频直链（mp4/m3u8 等），是则返回单条候选。
-func ExtractDirect(raw string) (Entry, bool) {
+pub func ExtractDirect(raw string) (Entry, bool) {
 	raw = strings.TrimSpace(raw)
 	format := formatOf(raw)
 	if format == "" {
@@ -294,7 +294,7 @@ func labelOf(raw string) string {
 }
 
 // HumanBytes 供 UI 展示速度/进度（与下载引擎同款口径）。
-func HumanBytes(n float64) string {
+pub func HumanBytes(n float64) string {
 	if n <= 0 {
 		return "0 B/s"
 	}

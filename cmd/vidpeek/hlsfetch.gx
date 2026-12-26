@@ -34,10 +34,10 @@ import (
 const hlsUA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36"
 
 // HLSResult 是解析 HLS 后的结果。
-type HLSResult struct {
-	MediaURL  string
-	MediaText string             // 最终 media playlist 原文（改写 URI 用，保留全部标签）
-	Playlist  sniffer.Playlist
+pub type HLSResult struct {
+	pub MediaURL  string
+	pub MediaText string             // 最终 media playlist 原文（改写 URI 用，保留全部标签）
+	pub Playlist  sniffer.Playlist
 }
 
 // mediaTaskMu 保护当前媒体下载任务（HLS/DASH）的取消上下文。
@@ -75,12 +75,12 @@ func cancelMediaTask() {
 var maxHLSItems = 20000
 
 // ResolveHLS 抓 master 选最佳码率，再抓 media。输入已是 media 时直接返回。
-func ResolveHLS(m3u8URL string, timeout time.Duration) (HLSResult, error) {
+pub func ResolveHLS(m3u8URL string, timeout time.Duration) (HLSResult, error) {
 	return ResolveHLSCtx(context.Background(), m3u8URL, timeout)
 }
 
 // ResolveHLSCtx 同 ResolveHLS，ctx 取消时中断抓取。
-func ResolveHLSCtx(ctx context.Context, m3u8URL string, timeout time.Duration) (HLSResult, error) {
+pub func ResolveHLSCtx(ctx context.Context, m3u8URL string, timeout time.Duration) (HLSResult, error) {
 	if timeout <= 0 {
 		timeout = 12 * time.Second
 	}
@@ -174,13 +174,13 @@ func findFFmpegInDir(dir string) string {
 }
 
 // FetchHLS 下载并合并 HLS 到本地文件。cb 回投进度（与 StartFetch 的 FetchProgress 同构）。
-func FetchHLS(m3u8URL, dest string, threads int, cb func(FetchProgress)) {
+pub func FetchHLS(m3u8URL, dest string, threads int, cb func(FetchProgress)) {
 	FetchHLSCtx(context.Background(), m3u8URL, dest, threads, cb)
 }
 
 // FetchHLSCtx 同 FetchHLS：ctx 由 beginMediaTask 提供，CancelFetch 取消后
 // 抓取/下载/合并全部中断，进度回投停止（canceled 状态只发一次）。
-func FetchHLSCtx(ctx context.Context, m3u8URL, dest string, threads int, cb func(FetchProgress)) {
+pub func FetchHLSCtx(ctx context.Context, m3u8URL, dest string, threads int, cb func(FetchProgress)) {
 	if threads < 1 {
 		threads = 8
 	}

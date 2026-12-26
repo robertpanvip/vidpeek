@@ -114,9 +114,9 @@ func planChunksWithHead(total, chunkSize, headSize int64, headCount int) []rchun
 }
 
 // BufferOption 配置 RangeBuffer。
-type BufferOption func(*RangeBuffer)
+pub type BufferOption func(*RangeBuffer)
 
-func WithChunkSize(n int64) BufferOption {
+pub func WithChunkSize(n int64) BufferOption {
 	return func(b *RangeBuffer) {
 		if n > 0 {
 			b.chunkSize = n
@@ -125,7 +125,7 @@ func WithChunkSize(n int64) BufferOption {
 }
 
 // WithHeadChunkSize 设置开头 headCount 块的大小（起播加速）。默认关闭。
-func WithHeadChunkSize(size int64, count int) BufferOption {
+pub func WithHeadChunkSize(size int64, count int) BufferOption {
 	return func(b *RangeBuffer) {
 		if size > 0 && count > 0 {
 			b.headChunkSize = size
@@ -136,7 +136,7 @@ func WithHeadChunkSize(size int64, count int) BufferOption {
 
 // WithLookahead(n) 设置预取窗口长度。WithKeepBehind(n) 设置回看窗口：播放位置
 // 之前保留 n 个就绪块不淘汰（FFmpeg 常见回读：moov 重读、倍速回跳）。
-func WithLookahead(n int) BufferOption {
+pub func WithLookahead(n int) BufferOption {
 	return func(b *RangeBuffer) {
 		if n > 0 {
 			b.lookahead = n
@@ -145,7 +145,7 @@ func WithLookahead(n int) BufferOption {
 }
 
 // WithKeepBehind 设置回看窗口（播放位置之前保留的就绪块数，默认 8）。
-func WithKeepBehind(n int) BufferOption {
+pub func WithKeepBehind(n int) BufferOption {
 	return func(b *RangeBuffer) {
 		if n >= 0 {
 			b.keepBehind = n
@@ -154,14 +154,14 @@ func WithKeepBehind(n int) BufferOption {
 }
 
 // WithHeader 注入自定义请求头（Cookie / Authorization 等）。
-func WithHeader(h map[string]string) BufferOption {
+pub func WithHeader(h map[string]string) BufferOption {
 	return func(b *RangeBuffer) {
 		b.header = h
 	}
 }
 
 // RangeBuffer 是线程安全的多段缓冲。
-type RangeBuffer struct {
+pub type RangeBuffer struct {
 	url       string
 	header    map[string]string
 	client    *http.Client
@@ -208,7 +208,7 @@ type RangeBuffer struct {
 }
 
 // NewRangeBuffer 探测远端并启动预取 worker。
-func NewRangeBuffer(rawURL string, threads int, opts ...BufferOption) (*RangeBuffer, error) {
+pub func NewRangeBuffer(rawURL string, threads int, opts ...BufferOption) (*RangeBuffer, error) {
 	b := &RangeBuffer{
 		url:        rawURL,
 		chunkSize:  1 << 20, // 默认 1MB/段
@@ -356,14 +356,14 @@ func (b *RangeBuffer) evictFar(playIdx int) {
 }
 
 // MemCached 返回当前常驻内存的缓存字节数（已扣除淘汰）。
-func (b *RangeBuffer) MemCached() int64 {
+pub func (b *RangeBuffer) MemCached() int64 {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return b.memCached
 }
 
 // EvictedChunks 返回累计淘汰的块数（测试观测用）。
-func (b *RangeBuffer) EvictedChunks() int64 {
+pub func (b *RangeBuffer) EvictedChunks() int64 {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return b.evicted
@@ -633,7 +633,7 @@ func (b *RangeBuffer) seqWorker() {
 }
 
 // ReadAt 实现 io.ReaderAt：任意偏移可读，缺失块等待下载完成。
-func (b *RangeBuffer) ReadAt(p []byte, off int64) (int, error) {
+pub func (b *RangeBuffer) ReadAt(p []byte, off int64) (int, error) {
 	if len(p) == 0 {
 		return 0, nil
 	}
@@ -744,15 +744,15 @@ func (b *RangeBuffer) chunkIndexFor(off int64) int {
 	})
 }
 
-func (b *RangeBuffer) Size() int64 {
+pub func (b *RangeBuffer) Size() int64 {
 	return b.total
 }
 
-func (b *RangeBuffer) NoRange() bool {
+pub func (b *RangeBuffer) NoRange() bool {
 	return b.noRange
 }
 
-func (b *RangeBuffer) Buffered() int64 {
+pub func (b *RangeBuffer) Buffered() int64 {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return b.buffered
@@ -760,7 +760,7 @@ func (b *RangeBuffer) Buffered() int64 {
 
 // ReadyChunks 返回从块 0 开始、已连续就绪（chunkReady）的块数量。
 // 起播水位用它判断：只有头部连续就绪，ffmpeg 顺序读才不会立刻撞上未下载块。
-func (b *RangeBuffer) ReadyChunks() int {
+pub func (b *RangeBuffer) ReadyChunks() int {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	n := 0
@@ -777,7 +777,7 @@ func (b *RangeBuffer) ReadyChunks() int {
 // 起播前调用，避免"缓冲还是空的就开始播放"导致 ffmpeg 一读就阻塞、画面卡顿。
 // 超时后返回当前水位——慢源上宁可带少量缓冲先播，也不要无限等待。
 // 失败块（chunkFailed）视为就绪（否则会一直等到一个坏块的重试超时）。
-func (b *RangeBuffer) WaitWarm(want int, timeout time.Duration) int {
+pub func (b *RangeBuffer) WaitWarm(want int, timeout time.Duration) int {
 	if want < 0 {
 		want = 0
 	}
@@ -832,7 +832,7 @@ func (b *RangeBuffer) WaitWarm(want int, timeout time.Duration) int {
 }
 
 // Close 停止所有 worker 并释放连接；可重复调用。
-func (b *RangeBuffer) Close() {
+pub func (b *RangeBuffer) Close() {
 	b.stopOnce.Do(func() {
 		b.mu.Lock()
 		b.closed = true

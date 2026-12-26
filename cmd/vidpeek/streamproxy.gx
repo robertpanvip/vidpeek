@@ -21,7 +21,7 @@ import (
 )
 
 // StreamProxy 是绑定在 127.0.0.1 随机端口的本地流代理。
-type StreamProxy struct {
+pub type StreamProxy struct {
 	buffer *RangeBuffer
 	server *http.Server
 	ln     net.Listener
@@ -29,7 +29,7 @@ type StreamProxy struct {
 }
 
 // NewStreamProxy 启动代理，返回可交给 <video src> 的本地 URL。
-func NewStreamProxy(buffer *RangeBuffer) (*StreamProxy, error) {
+pub func NewStreamProxy(buffer *RangeBuffer) (*StreamProxy, error) {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		return nil, fmt.Errorf("本地代理监听失败: %w", err)
@@ -46,7 +46,7 @@ func NewStreamProxy(buffer *RangeBuffer) (*StreamProxy, error) {
 	return p, nil
 }
 
-func (p *StreamProxy) URL() string { return p.url }
+pub func (p *StreamProxy) URL() string { return p.url }
 
 // parseReqRange 解析 HTTP Range 头，返回 [start,end] 含端点；total<=0 视为无效。
 func parseReqRange(hdr string, total int64) (start, end int64, ok bool) {
@@ -97,7 +97,7 @@ func parseReqRange(hdr string, total int64) (start, end int64, ok bool) {
 }
 
 // Close 关闭代理与底层缓冲；可重复调用（http.Server.Close 幂等，buffer.Close 有 once）。
-func (p *StreamProxy) Close() {
+pub func (p *StreamProxy) Close() {
 	_ = p.server.Close()
 	p.buffer.Close()
 }

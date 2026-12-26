@@ -16,33 +16,33 @@ import (
 )
 
 // Variant 是 master playlist 里的一个码率变体。
-type Variant struct {
-	URL       string
-	Bandwidth int
-	Width     int
-	Height    int
+pub type Variant struct {
+	pub URL       string
+	pub Bandwidth int
+	pub Width     int
+	pub Height    int
 }
 
 // HLSKey 是 #EXT-X-KEY 解密信息。
-type HLSKey struct {
-	Method string // AES-128 / NONE
-	URI    string // 绝对化的 key 地址
-	IV     string // 可选，十六进制
+pub type HLSKey struct {
+	pub Method string // AES-128 / NONE
+	pub URI    string // 绝对化的 key 地址
+	pub IV     string // 可选，十六进制
 }
 
 // Segment 是一个媒体分片。
-type Segment struct {
-	URI      string // 绝对化
-	Duration float64
-	Key      *HLSKey // 该分片使用的密钥（可能为 nil）
+pub type Segment struct {
+	pub URI      string // 绝对化
+	pub Duration float64
+	pub Key      *HLSKey // 该分片使用的密钥（可能为 nil）
 }
 
 // Playlist 是解析后的 playlist。
-type Playlist struct {
-	IsMaster bool
-	Variants []Variant
-	Segments []Segment
-	Version  int
+pub type Playlist struct {
+	pub IsMaster bool
+	pub Variants []Variant
+	pub Segments []Segment
+	pub Version  int
 }
 
 var (
@@ -51,7 +51,7 @@ var (
 )
 
 // ParseHLS 解析 m3u8 文本；baseURL 用于相对 URI 绝对化。
-func ParseHLS(text, baseURL string) (Playlist, error) {
+pub func ParseHLS(text, baseURL string) (Playlist, error) {
 	base, err := url.Parse(baseURL)
 	if err != nil {
 		base = &url.URL{}
@@ -148,7 +148,7 @@ func ParseHLS(text, baseURL string) (Playlist, error) {
 }
 
 // BestVariant 选出带宽最高的变体（同带宽取分辨率最大者）。
-func (p Playlist) BestVariant() (Variant, bool) {
+pub func (p Playlist) BestVariant() (Variant, bool) {
 	if len(p.Variants) == 0 {
 		return Variant{}, false
 	}
@@ -163,7 +163,7 @@ func (p Playlist) BestVariant() (Variant, bool) {
 }
 
 // IsEncrypted 是否任一分片使用 AES-128 加密。
-func (p Playlist) IsEncrypted() bool {
+pub func (p Playlist) IsEncrypted() bool {
 	for _, s := range p.Segments {
 		if s.Key != nil && strings.EqualFold(s.Key.Method, "AES-128") {
 			return true

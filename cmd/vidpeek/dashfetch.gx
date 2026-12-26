@@ -23,12 +23,12 @@ import (
 )
 
 // ResolveDASH 抓 MPD 并解析出最高码率轨道的分片列表。
-func ResolveDASH(mpdURL string, timeout time.Duration) (sniffer.DASHResult, error) {
+pub func ResolveDASH(mpdURL string, timeout time.Duration) (sniffer.DASHResult, error) {
 	return ResolveDASHCtx(context.Background(), mpdURL, timeout)
 }
 
 // ResolveDASHCtx 同 ResolveDASH，ctx 取消时中断。
-func ResolveDASHCtx(ctx context.Context, mpdURL string, timeout time.Duration) (sniffer.DASHResult, error) {
+pub func ResolveDASHCtx(ctx context.Context, mpdURL string, timeout time.Duration) (sniffer.DASHResult, error) {
 	if timeout <= 0 {
 		timeout = 12 * time.Second
 	}
@@ -41,13 +41,13 @@ func ResolveDASHCtx(ctx context.Context, mpdURL string, timeout time.Duration) (
 }
 
 // FetchDASH 下载并合并 DASH 到本地文件。cb 回投进度（与 FetchHLS 同构）。
-func FetchDASH(mpdURL, dest string, threads int, cb func(FetchProgress)) {
+pub func FetchDASH(mpdURL, dest string, threads int, cb func(FetchProgress)) {
 	FetchDASHCtx(context.Background(), mpdURL, dest, threads, cb)
 }
 
 // FetchDASHCtx 同 FetchDASH：ctx 由 beginMediaTask 提供，CancelFetch 取消后
 // 下载/合并中断，进度回投停止（canceled 只发一次）。
-func FetchDASHCtx(ctx context.Context, mpdURL, dest string, threads int, cb func(FetchProgress)) {
+pub func FetchDASHCtx(ctx context.Context, mpdURL, dest string, threads int, cb func(FetchProgress)) {
 	if threads < 1 {
 		threads = 8
 	}

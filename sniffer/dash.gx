@@ -16,55 +16,55 @@ import (
 // 输出的分片交给上层并发下载 + ffmpeg 合并（与 HLS 链路同构）。
 
 // DASHResult 是一条 DASH 轨道的解析结果。
-type DASHResult struct {
-	InitURL  string   // 初始化片段（init segment）绝对 URL，为空表示无
-	Segments []string // 媒体分片绝对 URL（按播放顺序）
-	Duration float64  // 总时长秒（0 表示未知）
-	Bandwidth int64   // 选中的码率
+pub type DASHResult struct {
+	pub InitURL  string   // 初始化片段（init segment）绝对 URL，为空表示无
+	pub Segments []string // 媒体分片绝对 URL（按播放顺序）
+	pub Duration float64  // 总时长秒（0 表示未知）
+	pub Bandwidth int64   // 选中的码率
 }
 
 type mpdDoc struct {
-	XMLName     xml.Name `xml:"MPD"`
-	Duration    string   `xml:"mediaPresentationDuration,attr"`
-	Periods     []mpdPeriod `xml:"Period"`
+	pub XMLName     xml.Name `xml:"MPD"`
+	pub Duration    string   `xml:"mediaPresentationDuration,attr"`
+	pub Periods     []mpdPeriod `xml:"Period"`
 }
 type mpdPeriod struct {
-	AdaptationSets []mpdAdaptation `xml:"AdaptationSet"`
+	pub AdaptationSets []mpdAdaptation `xml:"AdaptationSet"`
 }
 type mpdAdaptation struct {
-	MimeType        string          `xml:"mimeType,attr"`
-	Representations []mpdRepresentation `xml:"Representation"`
+	pub MimeType        string          `xml:"mimeType,attr"`
+	pub Representations []mpdRepresentation `xml:"Representation"`
 }
 type mpdRepresentation struct {
-	ID          string            `xml:"id,attr"`
-	Bandwidth   int64             `xml:"bandwidth,attr"`
-	BaseURL     string            `xml:"BaseURL"`
-	SegmentTpl  *mpdSegmentTemplate `xml:"SegmentTemplate"`
-	SegmentList *mpdSegmentList     `xml:"SegmentList"`
+	pub ID          string            `xml:"id,attr"`
+	pub Bandwidth   int64             `xml:"bandwidth,attr"`
+	pub BaseURL     string            `xml:"BaseURL"`
+	pub SegmentTpl  *mpdSegmentTemplate `xml:"SegmentTemplate"`
+	pub SegmentList *mpdSegmentList     `xml:"SegmentList"`
 }
 type mpdSegmentTemplate struct {
-	Media         string `xml:"media,attr"`
-	Initialization string `xml:"initialization,attr"`
-	StartNumber   int    `xml:"startNumber,attr"`
-	Duration      int64  `xml:"duration,attr"`
-	Timescale     int64  `xml:"timescale,attr"`
+	pub Media         string `xml:"media,attr"`
+	pub Initialization string `xml:"initialization,attr"`
+	pub StartNumber   int    `xml:"startNumber,attr"`
+	pub Duration      int64  `xml:"duration,attr"`
+	pub Timescale     int64  `xml:"timescale,attr"`
 }
 type mpdSegmentList struct {
-	Initialization *mpdInit `xml:"Initialization"`
-	SegmentURLs    []mpdSegURL `xml:"SegmentURL"`
+	pub Initialization *mpdInit `xml:"Initialization"`
+	pub SegmentURLs    []mpdSegURL `xml:"SegmentURL"`
 }
 type mpdInit struct {
-	SourceURL string `xml:"sourceURL,attr"`
+	pub SourceURL string `xml:"sourceURL,attr"`
 }
 type mpdSegURL struct {
-	Media string `xml:"media,attr"`
+	pub Media string `xml:"media,attr"`
 }
 
 // $Number$ / $Number%05d$ / $N$ 都匹配，捕获格式串（如 Number%05d）。
 var mpdNumberRe = regexp.MustCompile(`\$(Number[^$]*|N)\$`)
 
 // ParseMPD 解析 MPD 文本，选带宽最高的 Representation，展开分片 URL。
-func ParseMPD(xmlText, baseURL string) (DASHResult, error) {
+pub func ParseMPD(xmlText, baseURL string) (DASHResult, error) {
 	base, err := url.Parse(baseURL)
 	if err != nil {
 		return DASHResult{}, err
