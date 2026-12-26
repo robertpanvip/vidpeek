@@ -49,7 +49,9 @@ func browserSniff(pageURL string, opts Options) []Entry {
 	// 评审 P2：Launch() 本身不接受 context（内部拉起进程 + 等 devtools 端口，
 	// 慢盘/杀软扫描下可能远超预期）。用带超时的旁路 goroutine 包住，超时后
 	// 由清理 goroutine 接收结果并关闭浏览器，绝不留孤儿 Chrome 进程。
-	launchTO := 10 * time.Second
+	// 20s：CI 冷启动 Chrome（首次进程拉起 + devtools 端口）实测可超 10s，
+	// 收得太紧会把「慢但能成功」的启动误判为超时；整体 deadline 仍兜底。
+	launchTO := 20 * time.Second
 	if remain < launchTO {
 		launchTO = remain
 	}
