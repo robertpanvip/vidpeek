@@ -61,6 +61,34 @@ pub func MiniStatus(props scene.Props) *scene.Instance {
     return <span color={color} font-size="11">{msg}</span>
 }
 
+// ParseIssueCard 解析失败/空结果的引导卡片，替换原来的一行小字状态。
+// 错误不再只给一句冷冰冰的原始报错：分类标题（红=失败 / 橙=没找到）+ 原因原文
+// + 可操作建议（告诉用户下一步具体做什么）+ 「重新解析」一键重试。
+// kind="error"：解析失败（parseErr 非空）；kind="info"：页面正常但没解析出视频。
+pub func ParseIssueCard(props scene.Props) *scene.Instance {
+    let title = scene.get[string](props, "title")()
+    let reason = scene.get[string](props, "reason")()
+    let hint = scene.get[string](props, "hint")()
+    let kind = scene.get[string](props, "kind")()
+    let accent = PickStr(kind == "error", cRed, cOrange)
+    return <div testid="parseissue" bg={PickStr(kind == "error", "#1d0e10", "#1d1408")} border={accent + "66"} border-width="1" border-radius="10" corner-style={cornerStyle} padding="12" flex-direction="column" gap="6" width="100%">
+        <div flex-direction="row" align-items="center" gap="7">
+            {Ico("warning", "13", accent)}
+            <span color={accent} font-size="12" weight="bold">{PickStr(title == "", "无法解析", title)}</span>
+        </div>
+        if reason != "" {
+            <span color={cText2} font-size="10" overflow="hidden">{reason}</span>
+        }
+        if hint != "" {
+            <span color={cText3} font-size="10" overflow="hidden">{hint}</span>
+        }
+        <div gx-role="button" cursor="pointer" onClick={doParse} testid="parsecardretry" bg={cSurface2} height="28" border-radius="999" flex-direction="row" align-items="center" justify-content="center" gap="6" width="100%">
+            {Ico("refresh", "12", cText)}
+            <span color={cText} font-size="11" weight="bold">重新解析</span>
+        </div>
+    </div>
+}
+
 // ---- 等待动画（GX 声明式关键帧，Rust/wgpu 后端逐帧采样绝对时钟）----
 // 全部走 style={{...}} 内嵌 animation 对象：编译器 lower 成 scene.AnimationStyle，
 // 后端把 transform(rotate/scale) 与 opacity 逐帧插值写回临时树，不污染常驻样式。

@@ -12,24 +12,38 @@ import (
 
 pub func App(props scene.Props) *scene.Instance {
     if OffscreenMode() {
-        let demo = DemoEntries()
-        candidates = demo
-        selectedURL = demo[0].URL
-        selectedLabel = demo[0].label
-        selectedFmt = strings.toUpper(demo[0].format)
-        parseMsg = fmt.sprint(len(demo), " 个片源")
-        episodes = DemoEpisodes()
-        currentEp = 2
-        epTitle = "第3集"
-        selectedLabel = "第3集"
-        mediaTitle = "牧神记"
-        dlState = "running"
-        dlPercent = 62
-        dlSpeed = "8.4 MB/s"
-        dlBytes = "18.2 / 29.4 MB"
-        if DemoVideoURL() != "" {
-            videoSrc = DemoVideoURL()
-            playing = true
+        let scenario = DemoScenario()
+        if scenario == "parse_error" {
+            // 错误态截图：解析失败卡片（网络超时分类）
+            parseErr = `sniffer: 抓取 "https://example.com/post/123" 失败: dial tcp 93.184.216.34:443: i/o timeout`
+            parseMsg = "网络超时"
+            parseHint = "站点响应太慢或网络不畅，稍后重试；也可以直接粘贴 .mp4/.m3u8 直链，跳过页面解析"
+            cookieMsg = "已从 Chrome 同步 0 个 Cookie（example.com）"
+        } else if scenario == "no_result" {
+            // 空结果截图：页面正常但没解析出视频
+            parseMsg = "未发现可下载的视频"
+            parseHint = noResultHint
+            cookieMsg = "已从 Chrome 同步 5 个 Cookie（example.com）"
+        } else {
+            let demo = DemoEntries()
+            candidates = demo
+            selectedURL = demo[0].URL
+            selectedLabel = demo[0].label
+            selectedFmt = strings.toUpper(demo[0].format)
+            parseMsg = fmt.sprint(len(demo), " 个片源")
+            episodes = DemoEpisodes()
+            currentEp = 2
+            epTitle = "第3集"
+            selectedLabel = "第3集"
+            mediaTitle = "牧神记"
+            dlState = "running"
+            dlPercent = 62
+            dlSpeed = "8.4 MB/s"
+            dlBytes = "18.2 / 29.4 MB"
+            if DemoVideoURL() != "" {
+                videoSrc = DemoVideoURL()
+                playing = true
+            }
         }
     }
     let parseKind = PickStr(parseErr != "", "error", PickStr(parsing, "busy", "idle"))
@@ -107,10 +121,16 @@ pub func App(props scene.Props) *scene.Instance {
                             <span color={cAccent} font-size="11">{parseText}</span>
                         </div>
                     }
-                    if !parsing {
+                    if !parsing && parseErr == "" && parseHint == "" {
                         <MiniStatus kind={parseKind} msg={parseText}/>
                     }
                 </div>
+
+                // 解析失败 / 没找到视频：整卡引导（分类标题 + 原因 + 可操作建议 + 一键重试），
+                // 替换原来塞在按钮行里的一行小字——错误必须醒目且告诉用户下一步做什么。
+                if !parsing && (parseErr != "" || parseHint != "") {
+                    <ParseIssueCard title={parseMsg} reason={parseErr} hint={parseHint} kind={PickStr(parseErr != "", "error", "info")}/>
+                }
 
                 <div flex-direction="row" align-items="center" gap="6" width="100%">
                     {Ico("lock", "12", PickStr(cookieCount > 0, cGreen, cText3))}

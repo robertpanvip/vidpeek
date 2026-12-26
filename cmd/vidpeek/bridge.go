@@ -67,6 +67,37 @@ func ParsePageTraced(pageURL string) (sniffer.ParseResult, error) {
 	return sniffer.FetchWithTrace(pageURL, sniffer.Options{Timeout: 12 * time.Second, Browser: true})
 }
 
+// classifyParseError 把 sniffer 的原始错误归类成（标题, 建议）供 UI 错误卡片展示。
+// 关键词口径与 sniffer 错误文案对齐（"返回 HTTP %d" / "抓取 %q 失败: %w" 等）；
+// 建议必须可操作——告诉用户下一步具体做什么，而不是笼统的「请重试」。
+func classifyParseError(err error) (string, string) {
+	if err == nil {
+		return "", ""
+	}
+	msg := err.Error()
+	switch {
+	case strings.Contains(msg, "超时"), strings.Contains(msg, "Timeout"),
+		strings.Contains(msg, "timeout"), strings.Contains(msg, "deadline exceeded"):
+		return "网络超时", "站点响应太慢或网络不畅，稍后重试；也可以直接粘贴 .mp4/.m3u8 直链，跳过页面解析"
+	case strings.Contains(msg, "no such host"), strings.Contains(msg, "connection refused"),
+		strings.Contains(msg, "network is unreachable"), strings.Contains(msg, "dial "),
+		strings.Contains(msg, "EOF"), strings.Contains(msg, "reset by peer"):
+		return "无法连接站点", "检查网址拼写与网络连接；站点可能已下线、限制地区访问或需要代理。也可直接粘贴 .mp4/.m3u8 直链试试"
+	case strings.Contains(msg, "HTTP 403"), strings.Contains(msg, "HTTP 412"),
+		strings.Contains(msg, "HTTP 429"), strings.Contains(msg, "HTTP 5"):
+		return "站点拒绝访问", "站点有反爬校验。点「同步 Cookie」后重试；仍不行可在系统浏览器打开页面，复制视频直链粘贴过来"
+	case strings.Contains(msg, "certificate"), strings.Contains(msg, "x509"), strings.Contains(msg, "TLS"):
+		return "证书异常", "站点 HTTPS 证书有问题（浏览器通常会放行，本地解析不会）。换 http:// 链接或直接粘贴视频直链"
+	case strings.Contains(msg, "非法 URL"), strings.Contains(msg, "URL 为空"):
+		return "地址无效", "粘贴完整的网页地址（以 http:// 或 https:// 开头），或直接粘贴 .mp4/.m3u8/.mpd 视频直链"
+	default:
+		return "解析失败", "这个页面可能需要登录或播放器是纯 JS 渲染。可重新解析一次，或直接粘贴 .mp4/.m3u8 视频直链"
+	}
+}
+
+// noResultHint 是「页面能打开但没解析出视频」的操作建议（parseErr 为空、parseHint 非空）。
+const noResultHint = "这个页面可能是纯 JS 播放器或需要登录。试试：① 点「同步 Cookie」后重新解析 ② 直接粘贴 .mp4/.m3u8 视频直链 ③ 在系统浏览器里播放，复制视频地址"
+
 // EmptyEntries 供 GX 声明 sig 的空切片初值。
 func EmptyEntries() []sniffer.Entry { return []sniffer.Entry{} }
 
@@ -136,6 +167,7 @@ func ParseAsync(raw string) {
 	parsing(true)
 	parseMsg("正在同步 Cookie…")
 	parseErr("")
+	parseHint("")
 	parseBy("")
 	// alive 判断本次解析是否仍是最新的一次；旧结果/超时后的迟到回投一律丢弃。
 	alive := func() bool { return parseSeq.Load() == seq }
@@ -148,8 +180,9 @@ func ParseAsync(raw string) {
 		parseSeq.Add(1) // 作废本次解析，迟到结果不会再回投
 		_ = signal.Safe(func() {
 			parsing(false)
-			parseErr(fmt.Sprintf("解析超时（超过 %d 秒），请检查网络或换一个地址；直链 mp4/m3u8 通常更快", parseWatchdogMs/1000))
-			parseMsg("解析超时")
+			parseErr(fmt.Sprintf("解析超时（超过 %d 秒）", parseWatchdogMs/1000))
+			parseMsg("网络超时")
+			parseHint("站点响应太慢或网络不畅。稍后重试；也可以直接粘贴 .mp4/.m3u8 直链，跳过页面解析")
 			parseBy("")
 		})
 	})
@@ -215,13 +248,16 @@ func ParseAsync(raw string) {
 			parsing(false)
 			if err != nil {
 				parseErr(err.Error())
-				parseMsg("解析失败")
+				title, hint := classifyParseError(err)
+				parseMsg(title)
+				parseHint(hint)
 				parseBy("")
 				return
 			}
 			if len(entries) == 0 {
 				candidates(entries)
-				parseMsg("未发现可下载的视频，试试直接粘贴 .mp4 链接")
+				parseMsg("未发现可下载的视频")
+				parseHint(noResultHint)
 				parseBy("")
 				return
 			}
@@ -234,6 +270,7 @@ func ParseAsync(raw string) {
 			by := sniffer.ResolverLabel(result.Resolver)
 			parseBy(by)
 			parseMsg(fmt.Sprintf("找到 %d 个视频源", len(entries)))
+			parseHint("")
 		})
 	}()
 }
@@ -1318,6 +1355,10 @@ func VideoSeekAtX(x float64) float64 {
 // ---- 离屏 / 启动 ----
 
 func OffscreenMode() bool { return os.Getenv("GX_OFFSCREEN") != "" }
+
+// DemoScenario 离屏截图的错误场景注入：GX_DEMO_SCENARIO=parse_error（解析失败
+// 卡片）/ no_result（未发现视频卡片）/ 空 = 默认演示数据。供 UI 错误态截图回归。
+func DemoScenario() string { return os.Getenv("GX_DEMO_SCENARIO") }
 
 // ---- 强类型 widget 构造（GX JSX 无法识别外部 Go 包的 struct props，改在 Go 侧构造）----
 

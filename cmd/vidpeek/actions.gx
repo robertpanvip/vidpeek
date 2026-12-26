@@ -17,6 +17,7 @@ func doParse() {
     if raw == "" {
         parseErr = "粘贴一个网页地址，或直接粘贴视频直链"
         parseMsg = ""
+        parseHint = "支持网页地址（http:// 或 https:// 开头）与视频直链（.mp4/.m3u8/.mpd）"
         return
     }
     // 新页面：同步清空旧结果，再并行解析视频源与剧集列表（避免异步完成顺序导致剧集被误清）。

@@ -17,6 +17,9 @@ sig selectedFmt = ""
 sig parsing = false
 sig parseMsg = ""
 sig parseErr = ""
+// 解析失败/空结果的操作建议（错误卡片正文）：失败时与 parseErr 同屏，
+// 成功时为空。由 bridge.classifyParseError / ParseAsync 空结果路径回投。
+sig parseHint = ""
 // 本次解析命中的方式（直链/页面标签/苹果CMS加密/浏览器渲染…）
 sig parseBy = ""
 sig threads = 8
