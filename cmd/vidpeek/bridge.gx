@@ -20,6 +20,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"log"
 	"net/url"
 	"os"
 	"os/exec"
@@ -1319,6 +1320,14 @@ pub func StartStreamProxy(raw string, threads int) (string, error) {
 // startProxyFor 为带会话令牌的播放请求建立缓冲代理（见 beginPlayback）。
 func startProxyFor(token int64, raw string, threads int) (string, error) {
 	proxyMu.Lock()
+	// 评审 P1：先校验令牌，再动 activeProxy。否则旧请求（token 已被
+	// beginPlayback 作废但 goroutine 尚未执行到此处）会在锁内无条件关闭
+	// 当前代理——而那可能正是新请求刚建立并注册、videoSrc 已指向的代理，
+	// 关掉即黑屏。校验放最前面：过期请求直接退出，不碰任何代理资源。
+	if !playSessionValid(token) {
+		proxyMu.Unlock()
+		return "", errPlaySuperseded
+	}
 	if px := activeProxy; px != nil {
 		activeProxy = nil
 		proxyMu.Unlock()
@@ -2738,11 +2747,20 @@ func readHistoryFile() []HistoryItem {
 
 func saveHistoryFile(items []HistoryItem) {
 	p := historyFilePath()
-	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+	// 评审 P2：历史 URL 可能带访问令牌/签名等敏感参数——目录 0700、文件 0600，
+	// 不允许同机其他用户读取；写入失败必须留痕（磁盘满/权限不足时 UI 显示
+	// 已添加但实际没落盘，静默失败最误导）。
+	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+		log.Printf("[history] 创建历史目录失败 %s: %v", filepath.Dir(p), err)
 		return
 	}
-	if data, err := json.Marshal(items); err == nil {
-		_ = os.WriteFile(p, data, 0o644)
+	data, err := json.Marshal(items)
+	if err != nil {
+		log.Printf("[history] 历史序列化失败: %v", err)
+		return
+	}
+	if err := os.WriteFile(p, data, 0o600); err != nil {
+		log.Printf("[history] 历史写入失败 %s: %v", p, err)
 	}
 }
 

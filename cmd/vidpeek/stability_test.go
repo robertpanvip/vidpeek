@@ -252,3 +252,76 @@ func TestStabilityLongPlaySoak(t *testing.T) {
 		t.Error("16MB 内容 + 6 块窗口：soak 结束应有淘汰记录")
 	}
 }
+
+// ---- 6. 代理生命周期：旧请求不得关闭新请求的代理（评审 P1） ----
+
+// TestStartProxyForStaleRequestDoesNotCloseNewProxy 回归：旧播放请求（token 已被
+// beginPlayback 作废、goroutine 迟到进入 startProxyFor）不得在锁内无条件关闭
+// 当前代理——那可能正是新请求刚注册、videoSrc 已指向的代理，关掉即黑屏。
+// 修复语义：startProxyFor 入口先校验令牌，过期请求直接返回 errPlaySuperseded，
+// 不触碰 activeProxy。
+func TestStartProxyForStaleRequestDoesNotCloseNewProxy(t *testing.T) {
+	data := testData(1 << 20) // 1MB，Range 模式，起播水位很快满足
+	srv := newRangeServer(t, data, true)
+	defer srv.Close()
+
+	defer CloseStreamProxy()
+	CloseStreamProxy() // 复位：确保干净起点
+
+	// 新请求：token2 建立并注册代理（真实 RangeBuffer + StreamProxy，无需 ffmpeg）。
+	tok2 := beginPlayback()
+	url2, err := startProxyFor(tok2, srv.URL+"/v.mp4", 2)
+	if err != nil {
+		t.Fatalf("新请求建立代理失败: %v", err)
+	}
+
+	// 代理注册状态必须就位。
+	proxyMu.Lock()
+	reg := activeProxy
+	proxyMu.Unlock()
+	if reg == nil {
+		t.Fatal("新请求的代理应已注册")
+	}
+
+	// 旧请求（token1 < token2）迟到进入 startProxyFor：
+	// 修复后必须立刻返回 errPlaySuperseded，且不得关闭 token2 的代理。
+	tok1 := tok2 - 1
+	_, err = startProxyFor(tok1, srv.URL+"/old.mp4", 2)
+	if err == nil {
+		t.Fatal("过期令牌的 startProxyFor 应返回 errPlaySuperseded")
+	}
+	if !strings.Contains(err.Error(), "取代") {
+		t.Fatalf("过期令牌应返回取代错误而非其他: %v", err)
+	}
+
+	// 关键断言：新代理仍然活着——videoSrc 指向的 URL 必须还能取到数据。
+	proxyMu.Lock()
+	reg2 := activeProxy
+	proxyMu.Unlock()
+	if reg2 == nil {
+		t.Fatal("过期请求不得清空新请求已注册的代理")
+	}
+	if reg2.URL() != url2 {
+		t.Fatalf("注册代理被替换: %s != %s", reg2.URL(), url2)
+	}
+	resp, rerr := http.Get(url2)
+	if rerr != nil {
+		t.Fatalf("过期请求关闭了新代理：URL 不可达: %v", rerr)
+	}
+	defer resp.Body.Close()
+	got, _ := io.ReadAll(resp.Body)
+	if len(got) == 0 {
+		t.Fatal("新代理应能继续提供数据（读到 0 字节）")
+	}
+
+	// 对照组：当前会话自己再来一次（正常替换路径）应成功——确认不是把
+	// 入口校验收得太死导致新请求也进不去。
+	tok3 := beginPlayback()
+	url3, err := startProxyFor(tok3, srv.URL+"/v.mp4", 2)
+	if err != nil {
+		t.Fatalf("当前会话建立代理失败: %v", err)
+	}
+	if url3 == "" {
+		t.Fatal("当前会话代理 URL 为空")
+	}
+}

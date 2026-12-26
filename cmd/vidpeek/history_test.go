@@ -67,3 +67,32 @@ func TestParseHistoryPersistAndDedup(t *testing.T) {
 		t.Fatalf("清空后文件不应残留记录: %s", data)
 	}
 }
+
+// TestParseHistoryFilePermissions 回归（评审 P2）：历史 URL 可能携带访问令牌/
+// 签名等敏感参数，文件 0600、目录 0700——同机其他用户不可读。
+func TestParseHistoryFilePermissions(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("GX_HISTORY_FILE", filepath.Join(dir, "sub", "history.json"))
+	oldPost := signal.SetUIPost(signal.SyncPoster)
+	defer signal.SetUIPost(oldPost)
+
+	ClearParseHistory()
+	AddParseHistory("https://a.example/page?token=secret", "带签名")
+
+	// MkdirAll 只创建最后一级 sub（TempDir 本身是 0700 由系统保证），
+	// 这里断言的是我们创建的那一级与文件本身。
+	fi, err := os.Stat(dir + "/sub")
+	if err != nil {
+		t.Fatalf("历史目录应存在: %v", err)
+	}
+	if perm := fi.Mode().Perm(); perm&0o077 != 0 {
+		t.Fatalf("历史目录权限过宽: %v（应为 0700）", perm)
+	}
+	fm, err := os.Stat(os.Getenv("GX_HISTORY_FILE"))
+	if err != nil {
+		t.Fatalf("历史文件应存在: %v", err)
+	}
+	if perm := fm.Mode().Perm(); perm&0o077 != 0 {
+		t.Fatalf("历史文件权限过宽: %v（应为 0600）", perm)
+	}
+}
