@@ -12,7 +12,7 @@ import (
 
 pub func App(props scene.Props) *scene.Instance {
     if OffscreenMode() {
-        // 离屏演示：历史面板自动展开，便于截图回归（正式运行默认收起）。
+        // 离屏演示：历史列表自动展开，便于截图回归（正式运行由时钟按钮控制）。
         historyOpen = true
         let scenario = DemoScenario()
         if scenario == "parse_error" {
@@ -129,6 +129,14 @@ pub func App(props scene.Props) *scene.Instance {
                         {Ico("lock", "13", cAccent)}
                         <span color={cText} font-size="11" weight="bold">同步 Cookie</span>
                     </div>
+                    // 历史解析记录入口：一个时钟小按钮（有记录才出现），默认不占篇幅。
+                    // 点击就地展开紧凑列表，再点收起。
+                    if len(historyItems) > 0 {
+                        <div gx-role="button" cursor="pointer" onClick={toggleHistory} testid="historybtn" bg={PickStr(historyOpen, "#0a84ff22", cSurface2)} border={PickStr(historyOpen, cAccent, cLine)} border-width="1" height="34" border-radius="999" flex-direction="row" align-items="center" justify-content="center" gap="5" padding="0 10">
+                            {Ico("clock", "14", PickStr(historyOpen, cAccent, cText2))}
+                            <span color={PickStr(historyOpen, cAccent, cText2)} font-size="11" weight="bold">{fmt.sprint(len(historyItems))}</span>
+                        </div>
+                    }
                     if parsing {
                         <div flex-direction="row" align-items="center" gap="6">
                             <SpinnerRing/>
@@ -163,34 +171,21 @@ pub func App(props scene.Props) *scene.Instance {
                     </div>
                 }
 
-                // 历史解析记录：成功解析过的页面在这里一键重解析。
-                // 默认收起（右栏空间紧），有记录才显示整个区块。
-                if len(historyItems) > 0 {
-                    <div height="1" bg={cLine} width="100%"/>
-                    <div flex-direction="row" align-items="center" justify-content="space-between" width="100%">
-                        <div flex-direction="row" align-items="center" gap="6">
-                            {Ico("clock", "12", cText2)}
-                            <SectionLabel text="历史记录"/>
-                            <span color={cText3} font-size="11">{fmt.sprint(len(historyItems))}</span>
-                        </div>
-                        <div flex-direction="row" align-items="center" gap="10">
-                            if historyOpen {
-                                <div gx-role="button" cursor="pointer" onClick={ClearParseHistory} flex-direction="row" align-items="center" gap="3">
-                                    {Ico("trash", "11", cText3)}
-                                    <span color={cText3} font-size="11">清空</span>
-                                </div>
-                            }
-                            <div gx-role="button" cursor="pointer" onClick={toggleHistory} flex-direction="row" align-items="center" gap="3">
-                                {Ico(PickStr(historyOpen, "chevron-up", "chevron-down"), "12", cAccent)}
-                                <span color={cAccent} font-size="11" weight="bold">{PickStr(historyOpen, "收起", "展开")}</span>
+                // 历史列表（点时钟按钮展开）：无大标题栏，只留一行「最近解析 · N 条 + 清空」，
+                // 高度收紧，不再常驻占右栏篇幅。
+                if historyOpen && len(historyItems) > 0 {
+                    <div bg="#00000030" border={cLine} border-width="1" border-radius={radSmall} corner-style={cornerStyle} padding="8" flex-direction="column" gap="6" width="100%">
+                        <div flex-direction="row" align-items="center" justify-content="space-between" width="100%">
+                            <span color={cText3} font-size="10">{fmt.sprint("最近解析 · ", len(historyItems), " 条")}</span>
+                            <div gx-role="button" cursor="pointer" onClick={ClearParseHistory} flex-direction="row" align-items="center" gap="3">
+                                {Ico("trash", "11", cText3)}
+                                <span color={cText3} font-size="10">清空</span>
                             </div>
                         </div>
-                    </div>
-                    if historyOpen {
-                        <div height="176" overflow="auto" width="100%" bg="#00000030" border-radius={radSmall} padding="6" flex-direction="column" gap="6">
+                        <div height="150" overflow="auto" width="100%" flex-direction="column" gap="5">
                             <For each={historyItems} key={(h HistoryItem) => h.URL}>{(h HistoryItem) => <HistoryRow item={h}/>}</For>
                         </div>
-                    }
+                    </div>
                 }
 
                 <div height="1" bg={cLine} width="100%"/>
