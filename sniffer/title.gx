@@ -7,7 +7,7 @@ import (
 )
 
 // FetchTitle 抓取 pageURL 并提取页面剧名（复用 Fetch 的抓取选项与 UA）。
-func FetchTitle(pageURL string, opts Options) (string, error) {
+pub func FetchTitle(pageURL string, opts Options) (string, error) {
 	body, _, err := fetchHTML(pageURL, opts)
 	if err != nil {
 		return "", err
@@ -34,7 +34,7 @@ var (
 // ExtractPageTitle 从 HTML 提取页面标题并清洗为纯剧名：
 // 去掉集数后缀（「牧神记 50集」→「牧神记」）与站点后缀（「-Omofun动漫」「| Site」），
 // 优先取 <title>，其次 og:title / twitter:title。取不到返回空串。
-func ExtractPageTitle(htmlText string) string {
+pub func ExtractPageTitle(htmlText string) string {
 	raw := ""
 	if m := titleTagRe.FindStringSubmatch(htmlText); len(m) == 2 {
 		raw = m[1]

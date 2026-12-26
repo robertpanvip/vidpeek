@@ -33,6 +33,9 @@ fi
 #    - ai_upscale.py  TestFindPythonAndScript 断言同目录存在
 #    - app.syso       图标资源（测试不涉及，但保持镜像与 build.sh 一致）
 cp "$SRC"/{*_test.go,*.gx,ai_upscale.py,app.syso} "$GXDIST/cmd/vidpeek/"
+# sniffer 里也可能有 .gx 真源（如 title.gx），其 _test.go 同样要补进镜像，
+# 否则镜像里 pub 导出的转译符号（FetchTitle 等）对测试不可见。
+cp sniffer/*_test.go "$GXDIST/sniffer/"
 
 # 4) 在镜像里跑全量测试。
 cd "$GXDIST"
