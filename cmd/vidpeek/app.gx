@@ -12,6 +12,8 @@ import (
 
 pub func App(props scene.Props) *scene.Instance {
     if OffscreenMode() {
+        // 离屏演示：历史面板自动展开，便于截图回归（正式运行默认收起）。
+        historyOpen = true
         let scenario = DemoScenario()
         if scenario == "parse_error" {
             // 错误态截图：解析失败卡片（网络超时分类）

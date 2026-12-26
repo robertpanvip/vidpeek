@@ -1789,6 +1789,7 @@ pub func Launch(build func() any) {
 	flag.Parse()
 
 	if *offscreen {
+		LoadParseHistory() // 离屏截图同样载入历史（GX_HISTORY_FILE 可注入演示数据）
 		if err := runOffscreen(build, *outDir); err != nil {
 			fmt.Fprintln(os.Stderr, "offscreen 失败:", err)
 			os.Exit(1)
