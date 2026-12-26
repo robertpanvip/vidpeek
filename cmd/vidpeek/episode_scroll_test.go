@@ -30,7 +30,7 @@ func TestEpisodesInsideScrollableRightPanel(t *testing.T) {
 		currentEp(0)
 		candidates([]sniffer.Entry{})
 	}
-	inst := p_App(scene.Props{})
+	inst := App(scene.Props{})
 	root := inst.Root()
 
 	// 安全遍历（overflow 属性可能非 string）

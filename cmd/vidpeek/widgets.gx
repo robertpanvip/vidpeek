@@ -10,54 +10,54 @@ import (
 
 // ---- 小组件 ----
 
-func SourceRow(props scene.Props) *scene.Instance {
+pub func SourceRow(props scene.Props) *scene.Instance {
     let e = scene.get[sniffer.Entry](props, "entry")()
     let chosen = e.URL == selectedURL
-    let bg = PickStr(chosen, C_ACCENT_DIM, C_SURFACE)
-    let edge = PickStr(chosen, C_ACCENT + "80", C_LINE)
-    let fmtC = PickStr(e.format == "m3u8" || e.format == "mpd", C_ORANGE, C_ACCENT)
+    let bg = PickStr(chosen, cAccentDim, cSurface)
+    let edge = PickStr(chosen, cAccent + "80", cLine)
+    let fmtC = PickStr(e.format == "m3u8" || e.format == "mpd", cOrange, cAccent)
     let fmtUpper = strings.toUpper(e.format)
-    let dot = PickStr(chosen, C_ACCENT, C_TEXT3)
-    return <div gx-role="button" cursor="pointer" onClick={() => pick(e)} testid="sourcerow" bg={bg} border={edge} border-width="1" border-radius={R_CARD} corner-style={SQUI} padding="10" flex-direction="row" align-items="center" gap="10" width="100%">
-        <span bg={fmtC} color="#0b0b0d" font-size="10" weight="bold" padding="3" border-radius="5" corner-style={SQUI} min-width="34" text-align="center">{fmtUpper}</span>
+    let dot = PickStr(chosen, cAccent, cText3)
+    return <div gx-role="button" cursor="pointer" onClick={() => pick(e)} testid="sourcerow" bg={bg} border={edge} border-width="1" border-radius={radCard} corner-style={cornerStyle} padding="10" flex-direction="row" align-items="center" gap="10" width="100%">
+        <span bg={fmtC} color="#0b0b0d" font-size="10" weight="bold" padding="3" border-radius="5" corner-style={cornerStyle} min-width="34" text-align="center">{fmtUpper}</span>
         <div flex-direction="column" gap="3" width="100%">
             <div flex-direction="row" align-items="center" gap="6" width="100%">
                 <span bg={dot} width="5" height="5" border-radius="999"/>
-                <span color={C_TEXT} font-size="13" weight="bold" overflow="hidden" white-space="nowrap">{e.label}</span>
+                <span color={cText} font-size="13" weight="bold" overflow="hidden" white-space="nowrap">{e.label}</span>
             </div>
-            <span color={C_TEXT3} font-size="10" overflow="hidden" white-space="nowrap">{e.URL}</span>
+            <span color={cText3} font-size="10" overflow="hidden" white-space="nowrap">{e.URL}</span>
             if chosen && dlState != "idle" {
                 <div flex-direction="row" align-items="center" gap="6" width="100%">
                     <div bg="#ffffff14" height="3" border-radius="999" width="100%">
-                        <div bg={PickStr(dlState == "error", C_RED, C_ACCENT)} height="3" border-radius="999" width={fmt.sprint(int(dlPercent), "%")}/>
+                        <div bg={PickStr(dlState == "error", cRed, cAccent)} height="3" border-radius="999" width={fmt.sprint(int(dlPercent), "%")}/>
                     </div>
-                    <span color={PickStr(dlState == "error", C_RED, C_TEXT2)} font-size="10" min-width="34" text-align="right">{fmt.sprint(int(dlPercent), "%")}</span>
+                    <span color={PickStr(dlState == "error", cRed, cText2)} font-size="10" min-width="34" text-align="right">{fmt.sprint(int(dlPercent), "%")}</span>
                 </div>
             }
         </div>
     </div>
 }
 
-func EpisodeChip(props scene.Props) *scene.Instance {
+pub func EpisodeChip(props scene.Props) *scene.Instance {
     let idx = scene.get[int](props, "idx")()
     // currentEp 是 signal：比较必须内联进 JSX，不能用 let 包成静态快照（否则高亮不随切集刷新）。
-    return <div gx-role="button" cursor="pointer" onClick={() => selectEp(idx)} bg={PickStr(idx == currentEp, C_ACCENT, C_SURFACE)} border-radius={R_SMALL} corner-style={SQUI} height="30" flex-direction="column" align-items="center" justify-content="center" width="100%">
-        <span color={PickStr(idx == currentEp, "#ffffff", C_TEXT2)} font-size="11" weight="bold">{fmt.sprint(idx + 1)}</span>
+    return <div gx-role="button" cursor="pointer" onClick={() => selectEp(idx)} bg={PickStr(idx == currentEp, cAccent, cSurface)} border-radius={radSmall} corner-style={cornerStyle} height="30" flex-direction="column" align-items="center" justify-content="center" width="100%">
+        <span color={PickStr(idx == currentEp, "#ffffff", cText2)} font-size="11" weight="bold">{fmt.sprint(idx + 1)}</span>
     </div>
 }
 
-func SectionLabel(props scene.Props) *scene.Instance {
+pub func SectionLabel(props scene.Props) *scene.Instance {
     let text = scene.get[string](props, "text")()
-    return <span color={C_TEXT2} font-size="11" weight="bold" letter-spacing="0.6">{text}</span>
+    return <span color={cText2} font-size="11" weight="bold" letter-spacing="0.6">{text}</span>
 }
 
-func MiniStatus(props scene.Props) *scene.Instance {
+pub func MiniStatus(props scene.Props) *scene.Instance {
     let kind = scene.get[string](props, "kind")()
     let msg = scene.get[string](props, "msg")()
-    let color = C_TEXT2
-    if kind == "error" { color = C_RED }
-    if kind == "ok" { color = C_GREEN }
-    if kind == "busy" { color = C_ACCENT }
+    let color = cText2
+    if kind == "error" { color = cRed }
+    if kind == "ok" { color = cGreen }
+    if kind == "busy" { color = cAccent }
     return <span color={color} font-size="11">{msg}</span>
 }
 
@@ -69,7 +69,7 @@ func MiniStatus(props scene.Props) *scene.Instance {
 // 得到一条直条（不是圆弧），border-top-color 单边路径不认圆角会画成方框。SVG 是三端一致的真圆弧。
 
 // SpinnerRing 是紧凑旋转进度环：暗色整圆轨道 + 一段 accent 亮弧，SVG 真圆弧。
-func SpinnerRing(props scene.Props) *scene.Instance {
+pub func SpinnerRing(props scene.Props) *scene.Instance {
     // rotate 动画必须挂在真正绘制图元的 img 上：Rust 后端 transform 只作用于
     // 节点自身图元、不继承子树（CSS 语义 bug），挂在空 div 上亮弧不会转。
     return <div style={{ width: 14, height: 14 }}>
@@ -83,7 +83,7 @@ func SpinnerRing(props scene.Props) *scene.Instance {
 // LoadingOrb 是影院舞台中央的主等待动画：
 // 两层同心呼吸光晕（相位错开的 scale+opacity）+ 一圈绕行的 accent 亮弧 + 中心静态片名占位。
 // 亮弧是 SVG 真圆弧 img 节点（旋转节点自身图元，随 rotate 一起转）；呼吸营造「活着的影院」氛围。
-func LoadingOrb(props scene.Props) *scene.Instance {
+pub func LoadingOrb(props scene.Props) *scene.Instance {
     let title = scene.get[string](props, "title")()
     let sub = scene.get[string](props, "sub")()
     return <div flex-direction="column" align-items="center" justify-content="center" gap="18" width="100%">
@@ -115,8 +115,8 @@ func LoadingOrb(props scene.Props) *scene.Instance {
                 { offset: 0, props: { opacity: 0.55 } },
                 { offset: 0.5, props: { opacity: 1 } },
                 { offset: 1, props: { opacity: 0.55 } },
-            ] } }} color={C_TEXT} font-size="17" weight="bold" letter-spacing="0.2">{title}</span>
-            <span color={C_TEXT2} font-size="12">{sub}</span>
+            ] } }} color={cText} font-size="17" weight="bold" letter-spacing="0.2">{title}</span>
+            <span color={cText2} font-size="12">{sub}</span>
         </div>
     </div>
 }

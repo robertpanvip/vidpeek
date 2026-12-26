@@ -8,12 +8,12 @@ import (
 
 // ---- 影院舞台 ----
 
-func Stage(props scene.Props) *scene.Instance {
+pub func Stage(props scene.Props) *scene.Instance {
     // 影院舞台：三段浮层叠层。画面区铺满整个舞台（position:absolute + 四边 inset=0），
     // 信息条贴顶、控制条贴底，均显式写 inset（Taffy/Yoga 对无 inset 的 abs 落 CSS
     // 静态位置，会被 flex 居中推到中部——所以这里一律显式 top/left/right/bottom）。
     // 已用 Rust 后端 abs 稳定态回归测试锁定：重建帧/缓存复用帧坐标一致。
-    return <div bg="linear-gradient(165deg, #12141a 0%, #0a0a0c 55%, #060608 100%)" border-radius={R_PANEL} corner-style={SQUI} overflow="hidden" box-shadow="0 18px 50px 2px rgba(0,0,0,0.45)" width="100%" height="100%">
+    return <div bg="linear-gradient(165deg, #12141a 0%, #0a0a0c 55%, #060608 100%)" border-radius={radPanel} corner-style={cornerStyle} overflow="hidden" box-shadow="0 18px 50px 2px rgba(0,0,0,0.45)" width="100%" height="100%">
         // 1) 画面区铺满舞台（abs 四边 inset=0），video 在其中 flex 居中保持 16:9
         <div position="absolute" top="0" right="0" bottom="0" left="0" flex-direction="column" align-items="center" justify-content="center" gap="14">
             // audio 与 video 同源：video 原语只解 rawvideo 画面（无音频输出），声音由
@@ -27,9 +27,9 @@ func Stage(props scene.Props) *scene.Instance {
                 <audio ref={BindAudio} src={videoSrc} playing={playing} autoplay="true" loop="true" playback-rate={fmt.sprint(rate)}/>
                 if videoErr != "" {
                     <div position="absolute" top="0" right="0" bottom="0" left="0" bg="#08080aee" flex-direction="column" align-items="center" justify-content="center" gap="14">
-                        <span color={C_TEXT} font-size="17" weight="bold">播放失败</span>
-                        <span color={C_TEXT2} font-size="12">{fmt.sprint(videoErr)}</span>
-                        <div gx-role="button" cursor="pointer" onClick={retryPlay} bg={C_ACCENT} border-radius="999" padding="10 22">
+                        <span color={cText} font-size="17" weight="bold">播放失败</span>
+                        <span color={cText2} font-size="12">{fmt.sprint(videoErr)}</span>
+                        <div gx-role="button" cursor="pointer" onClick={retryPlay} bg={cAccent} border-radius="999" padding="10 22">
                             <span color="#ffffff" font-size="13" weight="bold">重试播放</span>
                         </div>
                     </div>
@@ -40,11 +40,11 @@ func Stage(props scene.Props) *scene.Instance {
                     <LoadingOrb title={PickStr(parsing, "正在解析片源…", "正在准备播放…")} sub={PickStr(parsing, PickStr(parseBy == "", parseMsg, parseBy + " · " + parseMsg), PickStr(dlBytes == "", "多线程快取中", dlSpeed + " · " + dlBytes))}/>
                 }
                 if !(parsing || (dlState == "running" && selectedLabel != "")) {
-                    <div gx-role="button" cursor="pointer" onClick={togglePlay} bg="#ffffff0f" border={C_GLASS_EDGE} border-width="1" width="76" height="76" flex-shrink="0" border-radius="999" flex-direction="column" align-items="center" justify-content="center" box-shadow="0 10px 34px 2px rgba(0,0,0,0.4)">
-                        {Ico("play", "32", C_TEXT)}
+                    <div gx-role="button" cursor="pointer" onClick={togglePlay} bg="#ffffff0f" border={cGlassEdge} border-width="1" width="76" height="76" flex-shrink="0" border-radius="999" flex-direction="column" align-items="center" justify-content="center" box-shadow="0 10px 34px 2px rgba(0,0,0,0.4)">
+                        {Ico("play", "32", cText)}
                     </div>
-                    <span color={C_TEXT} font-size="18" weight="bold">选一个片源，开始观看</span>
-                    <span color={C_TEXT2} font-size="12">本地解码播放 · 不走网页播放器 · 卡顿更少</span>
+                    <span color={cText} font-size="18" weight="bold">选一个片源，开始观看</span>
+                    <span color={cText2} font-size="12">本地解码播放 · 不走网页播放器 · 卡顿更少</span>
                 }
             }
         </div>
@@ -55,24 +55,24 @@ func Stage(props scene.Props) *scene.Instance {
         // 用顶部渐变遮罩（上深下透明），而非实心块，避免遮住画面顶部一条。
         <div position="absolute" top="0" left="0" right="0" padding="16 20" bg="linear-gradient(180deg, #000000b8 0%, #00000000 100%)" flex-direction="row" align-items="flex-start" justify-content="space-between" gap="12">
             <div flex-direction="column" gap="4" overflow="hidden">
-                <span color={C_TEXT} font-size="26" weight="bold" letter-spacing="-0.4" overflow="hidden" white-space="nowrap">{PickStr(mediaTitle != "", mediaTitle, PickStr(epTitle != "", epTitle, PickStr(selectedLabel == "", "VidPeek 影院", selectedLabel)))}</span>
-                <span color={C_TEXT2} font-size="11" overflow="hidden" white-space="nowrap">{PickStr(len(episodes) > 0, PickStr(epTitle == "", "共 " + fmt.sprint(len(episodes)) + " 集 · 可选集数观看", "第 " + fmt.sprint(currentEp + 1) + " / " + fmt.sprint(len(episodes)) + " 集 · " + selectedFmt), PickStr(selectedLabel == "", "粘贴网页地址 · 解析 · 本地流畅播放", "本地影院 · " + selectedFmt))}</span>
+                <span color={cText} font-size="26" weight="bold" letter-spacing="-0.4" overflow="hidden" white-space="nowrap">{PickStr(mediaTitle != "", mediaTitle, PickStr(epTitle != "", epTitle, PickStr(selectedLabel == "", "VidPeek 影院", selectedLabel)))}</span>
+                <span color={cText2} font-size="11" overflow="hidden" white-space="nowrap">{PickStr(len(episodes) > 0, PickStr(epTitle == "", "共 " + fmt.sprint(len(episodes)) + " 集 · 可选集数观看", "第 " + fmt.sprint(currentEp + 1) + " / " + fmt.sprint(len(episodes)) + " 集 · " + selectedFmt), PickStr(selectedLabel == "", "粘贴网页地址 · 解析 · 本地流畅播放", "本地影院 · " + selectedFmt))}</span>
             </div>
             if selectedLabel != "" {
-                <div bg="#00000070" border={C_GLASS_EDGE} border-width="1" border-radius="999" padding="5 10" flex-direction="row" align-items="center" gap="6">
-                    {Ico("bolt", "13", C_ACCENT)}
-                    <span color={C_TEXT} font-size="11" weight="bold">{PickStr(dlState == "done", "已快取", "多线程快取中")}</span>
+                <div bg="#00000070" border={cGlassEdge} border-width="1" border-radius="999" padding="5 10" flex-direction="row" align-items="center" gap="6">
+                    {Ico("bolt", "13", cAccent)}
+                    <span color={cText} font-size="11" weight="bold">{PickStr(dlState == "done", "已快取", "多线程快取中")}</span>
                 </div>
             }
         </div>
 
         // 3) 玻璃控制条浮层（贴底：bottom/left/right=0）
-        <div position="absolute" bottom="0" left="0" right="0" padding="12 20 16" bg="#0b0b0dd9" border-top={C_GLASS_EDGE} border-top-width="1" flex-direction="column" gap="10">
+        <div position="absolute" bottom="0" left="0" right="0" padding="12 20 16" bg="#0b0b0dd9" border-top={cGlassEdge} border-top-width="1" flex-direction="column" gap="10">
             <div gx-role="button" cursor="pointer" testid="seekbar" onClick={seekAt} bg="#ffffff24" height="6" border-radius="999" width="100%" title="点击跳转播放进度">
-                <div bg={C_ACCENT} height="6" border-radius="999" width={fmt.sprint(PlayPercent(playTime, playDuration, dlPercent), "%")}/>
+                <div bg={cAccent} height="6" border-radius="999" width={fmt.sprint(PlayPercent(playTime, playDuration, dlPercent), "%")}/>
             </div>
             <div flex-direction="row" align-items="center" gap="12" width="100%">
-                <div gx-role="button" cursor="pointer" testid="playbtn" onClick={togglePlay} bg="#ffffff14" border={C_GLASS_EDGE} border-width="1" width="34" height="34" flex-shrink="0" border-radius="999" flex-direction="column" align-items="center" justify-content="center">
+                <div gx-role="button" cursor="pointer" testid="playbtn" onClick={togglePlay} bg="#ffffff14" border={cGlassEdge} border-width="1" width="34" height="34" flex-shrink="0" border-radius="999" flex-direction="column" align-items="center" justify-content="center">
                     if playing {
                         {IcoPause()}
                     }
@@ -80,14 +80,14 @@ func Stage(props scene.Props) *scene.Instance {
                         {IcoPlay()}
                     }
                 </div>
-                <span color={C_TEXT2} font-size="11">{PickStr(playing, "播放中", "就绪")}</span>
+                <span color={cText2} font-size="11">{PickStr(playing, "播放中", "就绪")}</span>
                 if len(episodes) > 0 {
                     <div flex-direction="row" align-items="center" gap="6" bg="#ffffff0a" border-radius="999" padding="2 4">
-                        <div gx-role="button" cursor="pointer" onClick={prevEp} bg={PickStr(currentEp > 0, C_SURFACE_2, "#00000000")} border-radius="999" padding="4 8" flex-direction="column" align-items="center" justify-content="center">
-                            <span color={PickStr(currentEp > 0, C_TEXT, C_TEXT3)} font-size="12" weight="bold">上一集</span>
+                        <div gx-role="button" cursor="pointer" onClick={prevEp} bg={PickStr(currentEp > 0, cSurface2, "#00000000")} border-radius="999" padding="4 8" flex-direction="column" align-items="center" justify-content="center">
+                            <span color={PickStr(currentEp > 0, cText, cText3)} font-size="12" weight="bold">上一集</span>
                         </div>
-                        <div gx-role="button" cursor="pointer" onClick={nextEp} bg={PickStr(currentEp < len(episodes) - 1, C_SURFACE_2, "#00000000")} border-radius="999" padding="4 8" flex-direction="column" align-items="center" justify-content="center">
-                            <span color={PickStr(currentEp < len(episodes) - 1, C_TEXT, C_TEXT3)} font-size="12" weight="bold">下一集</span>
+                        <div gx-role="button" cursor="pointer" onClick={nextEp} bg={PickStr(currentEp < len(episodes) - 1, cSurface2, "#00000000")} border-radius="999" padding="4 8" flex-direction="column" align-items="center" justify-content="center">
+                            <span color={PickStr(currentEp < len(episodes) - 1, cText, cText3)} font-size="12" weight="bold">下一集</span>
                         </div>
                     </div>
                 }
@@ -95,28 +95,28 @@ func Stage(props scene.Props) *scene.Instance {
                 // 档位含 0.25/0.5/0.75/1/1.25/1.5/2/3/4×，video 与 audio 同步变速。
                 <div flex-direction="row" align-items="center" gap="2" bg="#ffffff14" border-radius="999" padding="2">
                     <div gx-role="button" cursor="pointer" testid="ratedown" onClick={rateDown} width="22" height="22" flex-shrink="0" border-radius="999" flex-direction="column" align-items="center" justify-content="center" title="慢放">
-                        <span color={C_TEXT2} font-size="14" weight="bold">−</span>
+                        <span color={cText2} font-size="14" weight="bold">−</span>
                     </div>
                     <div gx-role="button" cursor="pointer" testid="ratereset" onClick={rateReset} padding="0 3" flex-direction="column" align-items="center" justify-content="center" title="恢复 1×">
-                        <span color={C_ACCENT} font-size="11" weight="bold">{fmt.sprint(rate, "×")}</span>
+                        <span color={cAccent} font-size="11" weight="bold">{fmt.sprint(rate, "×")}</span>
                     </div>
                     <div gx-role="button" cursor="pointer" testid="rateup" onClick={rateUp} width="22" height="22" flex-shrink="0" border-radius="999" flex-direction="column" align-items="center" justify-content="center" title="快放">
-                        <span color={C_TEXT2} font-size="14" weight="bold">+</span>
+                        <span color={cText2} font-size="14" weight="bold">+</span>
                     </div>
                 </div>
                 // AI 超分按钮：文案/颜色随 aiState 内联响应；running/installing 显示进度，点击可取消；
                 // needinstall 时高亮引导一键安装。signal 必须内联，不能 let 成静态快照。
-                <div gx-role="button" cursor="pointer" onClick={toggleAIUpscale} bg={PickStr(aiState == "needinstall", C_ACCENT + "38", PickStr(aiState == "done", C_ACCENT + "30", PickStr(aiState == "error", "#ff453a24", PickStr(aiState == "running" || aiState == "probing" || aiState == "installing", C_ORANGE + "24", "#ffffff14"))))} border={PickStr(aiState == "needinstall" || aiState == "done", C_ACCENT + "80", C_GLASS_EDGE)} border-width="1" border-radius="999" padding="4 9" flex-direction="row" align-items="center" gap="5" title={PickStr(aiMsg == "", "AI 超分 · 3D 动漫纹理重建（2×）", aiMsg)}>
+                <div gx-role="button" cursor="pointer" onClick={toggleAIUpscale} bg={PickStr(aiState == "needinstall", cAccent + "38", PickStr(aiState == "done", cAccent + "30", PickStr(aiState == "error", "#ff453a24", PickStr(aiState == "running" || aiState == "probing" || aiState == "installing", cOrange + "24", "#ffffff14"))))} border={PickStr(aiState == "needinstall" || aiState == "done", cAccent + "80", cGlassEdge)} border-width="1" border-radius="999" padding="4 9" flex-direction="row" align-items="center" gap="5" title={PickStr(aiMsg == "", "AI 超分 · 3D 动漫纹理重建（2×）", aiMsg)}>
                     {IcoAI()}
-                    <span color={PickStr(aiState == "needinstall" || aiState == "done", C_ACCENT, PickStr(aiState == "error", C_RED, PickStr(aiState == "running" || aiState == "probing" || aiState == "installing", C_ORANGE, C_TEXT)))} font-size="11" weight="bold">{PickStr(aiState == "needinstall", "一键安装 AI 运行时", PickStr(aiState == "done", "超清已就绪", PickStr(aiState == "error", "超分失败", PickStr(aiState == "probing", "探测中…", PickStr(aiState == "installing", fmt.sprint(aiProgress, "% 安装中"), PickStr(aiState == "running", fmt.sprint(aiProgress, "%"), "AI 超分 2×"))))))}</span>
+                    <span color={PickStr(aiState == "needinstall" || aiState == "done", cAccent, PickStr(aiState == "error", cRed, PickStr(aiState == "running" || aiState == "probing" || aiState == "installing", cOrange, cText)))} font-size="11" weight="bold">{PickStr(aiState == "needinstall", "一键安装 AI 运行时", PickStr(aiState == "done", "超清已就绪", PickStr(aiState == "error", "超分失败", PickStr(aiState == "probing", "探测中…", PickStr(aiState == "installing", fmt.sprint(aiProgress, "% 安装中"), PickStr(aiState == "running", fmt.sprint(aiProgress, "%"), "AI 超分 2×"))))))}</span>
                 </div>
                 if playDuration > 0 {
-                    <span color={C_TEXT2} font-size="11">{fmt.sprint(FmtTime(playTime), " / ", FmtTime(playDuration))}</span>
+                    <span color={cText2} font-size="11">{fmt.sprint(FmtTime(playTime), " / ", FmtTime(playDuration))}</span>
                 }
                 <div width="100%" flex-direction="row" align-items="center" justify-content="flex-end" gap="10">
-                    <span color={C_TEXT2} font-size="11">{fmt.sprint(threads, " 线程")}</span>
-                    {Ico("waveform", "16", C_TEXT2)}
-                    <div gx-role="button" cursor="pointer" onClick={toggleFullscreen} bg="#ffffff14" border={C_GLASS_EDGE} border-width="1" width="34" height="34" flex-shrink="0" border-radius="999" flex-direction="column" align-items="center" justify-content="center" title={PickStr(fullscreen, "退出全屏", "全屏")}>
+                    <span color={cText2} font-size="11">{fmt.sprint(threads, " 线程")}</span>
+                    {Ico("waveform", "16", cText2)}
+                    <div gx-role="button" cursor="pointer" onClick={toggleFullscreen} bg="#ffffff14" border={cGlassEdge} border-width="1" width="34" height="34" flex-shrink="0" border-radius="999" flex-direction="column" align-items="center" justify-content="center" title={PickStr(fullscreen, "退出全屏", "全屏")}>
                         if fullscreen {
                             {IcoExitFullscreen()}
                         }
