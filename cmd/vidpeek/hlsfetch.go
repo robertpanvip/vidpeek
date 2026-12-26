@@ -13,6 +13,7 @@ package main
 // ffmpeg 能正确处理解密、时间戳与封装，避免自己实现带来的音画不同步。
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"net/http"
@@ -39,14 +40,52 @@ type HLSResult struct {
 	Playlist  sniffer.Playlist
 }
 
+// mediaTaskMu 保护当前媒体下载任务（HLS/DASH）的取消上下文。
+// 修复评审 P1：HLS/DASH 原先游离在 CancelFetch（只操作 activeTask）之外，
+// 取消按钮对它们无效。现在 FetchHLS/FetchDASH 通过 beginMediaTask 注册 context，
+// CancelFetch 一并取消；取消后不再回投进度，ffmpeg 合并用 CommandContext 联动中断。
+var (
+	mediaTaskMu sync.Mutex
+	mediaCancel context.CancelFunc
+)
+
+// beginMediaTask 注册新的媒体下载任务：取消在途旧任务，返回本次的 ctx 与 cancel。
+func beginMediaTask() (context.Context, context.CancelFunc) {
+	mediaTaskMu.Lock()
+	defer mediaTaskMu.Unlock()
+	if mediaCancel != nil {
+		mediaCancel()
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	mediaCancel = cancel
+	return ctx, cancel
+}
+
+// cancelMediaTask 取消当前媒体下载任务（HLS/DASH）。
+func cancelMediaTask() {
+	mediaTaskMu.Lock()
+	defer mediaTaskMu.Unlock()
+	if mediaCancel != nil {
+		mediaCancel()
+	}
+}
+
+// maxHLSItems 单次下载的分片+key 总数上限：防御异常/超长播放列表
+// 一口气创建海量任务拖垮内存（评审建议的分片规模限制）。var 供测试调小。
+var maxHLSItems = 20000
+
 // ResolveHLS 抓 master 选最佳码率，再抓 media。输入已是 media 时直接返回。
 func ResolveHLS(m3u8URL string, timeout time.Duration) (HLSResult, error) {
+	return ResolveHLSCtx(context.Background(), m3u8URL, timeout)
+}
+
+// ResolveHLSCtx 同 ResolveHLS，ctx 取消时中断抓取。
+func ResolveHLSCtx(ctx context.Context, m3u8URL string, timeout time.Duration) (HLSResult, error) {
 	if timeout <= 0 {
 		timeout = 12 * time.Second
 	}
 	client := &http.Client{Timeout: timeout}
-	headers := sniffer.GlobalHeaders()
-	text, finalURL, err := fetchText(client, m3u8URL, headers)
+	text, finalURL, err := fetchTextCtx(ctx, client, m3u8URL, sniffer.ScopedHeadersFor(m3u8URL, sniffer.GlobalHeaders()))
 	if err != nil {
 		return HLSResult{}, err
 	}
@@ -59,7 +98,7 @@ func ResolveHLS(m3u8URL string, timeout time.Duration) (HLSResult, error) {
 		if !ok {
 			return HLSResult{}, fmt.Errorf("master 无可用码率变体: %s", m3u8URL)
 		}
-		text, finalURL, err = fetchText(client, best.URL, headers)
+		text, finalURL, err = fetchTextCtx(ctx, client, best.URL, sniffer.ScopedHeadersFor(best.URL, sniffer.GlobalHeaders()))
 		if err != nil {
 			return HLSResult{}, err
 		}
@@ -72,7 +111,11 @@ func ResolveHLS(m3u8URL string, timeout time.Duration) (HLSResult, error) {
 }
 
 func fetchText(client *http.Client, rawURL string, headers map[string]string) (string, string, error) {
-	req, err := http.NewRequest(http.MethodGet, rawURL, nil)
+	return fetchTextCtx(context.Background(), client, rawURL, headers)
+}
+
+func fetchTextCtx(ctx context.Context, client *http.Client, rawURL string, headers map[string]string) (string, string, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
 		return "", "", fmt.Errorf("构造请求失败: %w", err)
 	}
@@ -132,6 +175,12 @@ func findFFmpegInDir(dir string) string {
 
 // FetchHLS 下载并合并 HLS 到本地文件。cb 回投进度（与 StartFetch 的 FetchProgress 同构）。
 func FetchHLS(m3u8URL, dest string, threads int, cb func(FetchProgress)) {
+	FetchHLSCtx(context.Background(), m3u8URL, dest, threads, cb)
+}
+
+// FetchHLSCtx 同 FetchHLS：ctx 由 beginMediaTask 提供，CancelFetch 取消后
+// 抓取/下载/合并全部中断，进度回投停止（canceled 状态只发一次）。
+func FetchHLSCtx(ctx context.Context, m3u8URL, dest string, threads int, cb func(FetchProgress)) {
 	if threads < 1 {
 		threads = 8
 	}
@@ -142,9 +191,9 @@ func FetchHLS(m3u8URL, dest string, threads int, cb func(FetchProgress)) {
 	}
 	emit(FetchProgress{State: "running", Percent: 0, LoadedText: "解析播放列表…"})
 
-	res, err := ResolveHLS(m3u8URL, 15*time.Second)
+	res, err := ResolveHLSCtx(ctx, m3u8URL, 15*time.Second)
 	if err != nil {
-		emit(FetchProgress{State: "error", ErrMsg: err.Error()})
+		emit(progressForCancel(ctx, err))
 		return
 	}
 	pl := res.Playlist
@@ -192,34 +241,55 @@ func FetchHLS(m3u8URL, dest string, threads int, cb func(FetchProgress)) {
 			items = append(items, dlItem{u, filepath.Join(tmpDir, ref)})
 		}
 	}
+	if len(items) > maxHLSItems {
+		emit(FetchProgress{State: "error", ErrMsg: fmt.Sprintf("播放列表分片过多（%d > %d），疑似点播列表异常，已中止", len(items), maxHLSItems)})
+		return
+	}
 
-	// 并发下载
+	// 固定 worker pool：goroutine 数量 = threads，不再每分片一个 goroutine
+	// （旧实现 semaphore 只限并发不限 goroutine 总数，数万分片列表会创建数万 goroutine）。
 	var done int64
 	var firstErr atomic.Value
-	sema := make(chan struct{}, threads)
-	var wg sync.WaitGroup
 	client := &http.Client{Timeout: 30 * time.Second}
-	headers := sniffer.GlobalHeaders()
-	for _, it := range items {
+	jobs := make(chan dlItem)
+	var wg sync.WaitGroup
+	for w := 0; w < threads; w++ {
 		wg.Add(1)
-		go func(it dlItem) {
+		go func(w int) {
 			defer wg.Done()
-			sema <- struct{}{}
-			defer func() { <-sema }()
-			if err := downloadToFile(client, it.url, it.localAbs, headers); err != nil {
-				firstErr.CompareAndSwap(nil, err)
+			for it := range jobs {
+				if ctx.Err() != nil {
+					continue // 取消后清空队列，不再发起新下载
+				}
+				// 按分片目标域过滤凭据：清单里的第三方 CDN 不带源站 Cookie。
+				if err := downloadToFileCtx(ctx, client, it.url, it.localAbs, sniffer.ScopedHeadersFor(it.url, sniffer.GlobalHeaders())); err != nil && ctx.Err() == nil {
+					if firstErr.Load() == nil {
+						firstErr.Store(err)
+					}
+					_ = err
+				}
+				n := atomic.AddInt64(&done, 1)
+				pct := float64(n) / float64(len(items)) * 85 // 下载占 85%，合并占 15%
+				if ctx.Err() == nil {
+					emit(FetchProgress{
+						State:      "running",
+						Percent:    pct,
+						Speed:      "并发下载",
+						LoadedText: fmt.Sprintf("分片 %d/%d", n, len(items)),
+					})
+				}
 			}
-			n := atomic.AddInt64(&done, 1)
-			pct := float64(n) / float64(len(items)) * 85 // 下载占 85%，合并占 15%
-			emit(FetchProgress{
-				State:      "running",
-				Percent:    pct,
-				Speed:      "并发下载",
-				LoadedText: fmt.Sprintf("分片 %d/%d", n, len(items)),
-			})
-		}(it)
+		}(w)
 	}
+	for _, it := range items {
+		jobs <- it
+	}
+	close(jobs)
 	wg.Wait()
+	if ctx.Err() != nil {
+		emit(FetchProgress{State: "canceled", ErrMsg: "已取消"})
+		return
+	}
 	if e := firstErr.Load(); e != nil {
 		emit(FetchProgress{State: "error", ErrMsg: fmt.Sprintf("分片下载失败: %v", e)})
 		return
@@ -233,7 +303,7 @@ func FetchHLS(m3u8URL, dest string, threads int, cb func(FetchProgress)) {
 		return
 	}
 
-	// ffmpeg 合并封装
+	// ffmpeg 合并封装（CommandContext：任务取消时联动杀掉 ffmpeg）
 	emit(FetchProgress{State: "running", Percent: 88, LoadedText: "正在合并分片…"})
 	bin, err := ffmpegBin()
 	if err != nil {
@@ -241,7 +311,7 @@ func FetchHLS(m3u8URL, dest string, threads int, cb func(FetchProgress)) {
 		return
 	}
 	_ = os.Remove(dest) // ffmpeg 不覆盖已存在文件
-	cmd := exec.Command(bin,
+	cmd := exec.CommandContext(ctx, bin,
 		"-allowed_extensions", "ALL",
 		"-i", localM3U8,
 		"-c", "copy",
@@ -254,6 +324,10 @@ func FetchHLS(m3u8URL, dest string, threads int, cb func(FetchProgress)) {
 	cmd.Stdout = io.Discard
 	cmd.Stderr = &ffErr
 	if err := cmd.Run(); err != nil {
+		if ctx.Err() != nil {
+			emit(FetchProgress{State: "canceled", ErrMsg: "已取消"})
+			return
+		}
 		emit(FetchProgress{State: "error", ErrMsg: fmt.Sprintf("ffmpeg 合并失败: %v | %s", err, strings.TrimSpace(ffErr.String()))})
 		return
 	}
@@ -263,6 +337,14 @@ func FetchHLS(m3u8URL, dest string, threads int, cb func(FetchProgress)) {
 	}
 
 	emit(FetchProgress{State: "done", Percent: 100, Speed: "", LoadedText: "HLS 已合并为本地 MP4"})
+}
+
+// progressForCancel 把解析阶段的中断归为 canceled（用户取消）或 error（真失败）。
+func progressForCancel(ctx context.Context, err error) FetchProgress {
+	if ctx.Err() != nil {
+		return FetchProgress{State: "canceled", ErrMsg: "已取消"}
+	}
+	return FetchProgress{State: "error", ErrMsg: err.Error()}
 }
 
 // keyURICaptRe 捕获 #EXT-X-KEY 里 URI="..." 的值。
@@ -318,7 +400,11 @@ func rewritePlaylist(text, mediaURL string, keyMap, segMap map[string]string, de
 }
 
 func downloadToFile(client *http.Client, rawURL, dest string, headers map[string]string) error {
-	req, err := http.NewRequest(http.MethodGet, rawURL, nil)
+	return downloadToFileCtx(context.Background(), client, rawURL, dest, headers)
+}
+
+func downloadToFileCtx(ctx context.Context, client *http.Client, rawURL, dest string, headers map[string]string) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
 		return err
 	}

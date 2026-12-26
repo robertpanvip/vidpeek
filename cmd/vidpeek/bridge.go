@@ -17,6 +17,7 @@ package main
 import (
 	"bufio"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"net/url"
@@ -197,7 +198,9 @@ var parseSeq atomic.Int64
 // parseWatchdogMs 解析整体硬超时。解析链是串行策略（HTTP 各 12s + 浏览器兜底 40s），
 // 且 Windows 上 Chrome Cookie 的 DPAPI/SQLite 没有超时保护——任何一步卡住，
 // 旧实现里 parsing(false) 永远不会被调用，界面就一直转圈。watchdog 到点强制收尾。
-const parseWatchdogMs = 55000
+// parseWatchdogMs 解析整体硬超时（毫秒）。var 而非 const：测试里调小以验证
+// watchdog 生命周期（成功后不得覆盖、CAS 不误伤新一轮解析）。
+var parseWatchdogMs = 55000
 
 func ParseAsync(raw string) {
 	seq := parseSeq.Add(1)
@@ -212,11 +215,16 @@ func ParseAsync(raw string) {
 	alive := func() bool { return parseSeq.Load() == seq }
 	// watchdog：整条解析链路的硬超时，覆盖串行策略最坏耗时（HTTP 12s + 浏览器 40s）。
 	// 到点若本次解析仍在进行，强制退出转圈并给出明确提示，绝不让界面无限转。
-	time.AfterFunc(time.Duration(parseWatchdogMs)*time.Millisecond, func() {
-		if !alive() {
-			return
+	//
+	// 生命周期缺陷修复（评审 P1）：旧实现用裸 AfterFunc 且成功后从不作废本次 seq，
+	// 解析成功 55s 后 watchdog 仍触发、alive()==true，把已成功的结果覆盖成「超时」；
+	// 且 alive() 检查与 Add(1) 之间存在竞态，旧 watchdog 可能误伤新一轮解析。
+	// 修复：① CAS 作废——watchdog 只在「本次 seq 仍是当前值」时生效，正常完成
+	// 路径会先 CAS 作废自身；② 完成时 Stop——正常路径主动停表，双保险。
+	wd := time.AfterFunc(time.Duration(parseWatchdogMs)*time.Millisecond, func() {
+		if !parseSeq.CompareAndSwap(seq, seq+1) {
+			return // 本次解析已正常完成（CAS 作废过）或新一轮解析已启动
 		}
-		parseSeq.Add(1) // 作废本次解析，迟到结果不会再回投
 		_ = signal.Safe(func() {
 			parsing(false)
 			parseErr(fmt.Sprintf("解析超时（超过 %d 秒）", parseWatchdogMs/1000))
@@ -226,6 +234,10 @@ func ParseAsync(raw string) {
 		})
 	})
 	go func() {
+		defer func() {
+			wd.Stop()                  // 正常完成：停表（watchdog 若已触发则 CAS 已保证无害）
+			parseSeq.CompareAndSwap(seq, seq+1) // 解析收尾：作废本次 seq，迟到结果与 watchdog 都不再生效
+		}()
 		// 直链（.mp4/.m3u8 等）无需登录态：跳过 Cookie 同步，也不做 Cookie 引导——
 		// 否则「站点需要登录」的提示对直链场景是纯噪音。
 		if _, ok := sniffer.ExtractDirect(raw); ok {
@@ -399,12 +411,17 @@ func StartEpisodePlayback(raw, format string, th int) {
 	if raw == "" {
 		return
 	}
+	token := beginPlayback()
 	go func() {
 		src := raw
 		f := strings.ToLower(format)
 		if f != "m3u8" && f != "mpd" {
-			proxied, err := StartStreamProxy(raw, th)
-			if err != nil || proxied == "" {
+			proxied, err := startProxyFor(token, raw, th)
+			if err != nil {
+				// 被更新的播放请求取代不算失败：不要回投错误覆盖新请求的状态。
+				if errors.Is(err, errPlaySuperseded) {
+					return
+				}
 				// 建代理失败：不要回投原始 URL 让 ffmpeg 裸连（易被防盗链挡→黑屏无反馈），
 				// 而是明确告知用户，并把播放态复位。
 				_ = signal.Safe(func() {
@@ -414,6 +431,9 @@ func StartEpisodePlayback(raw, format string, th int) {
 				return
 			}
 			src = proxied
+		}
+		if !playSessionValid(token) {
+			return // 旧请求迟到：不覆盖新请求的 videoSrc
 		}
 		markPlayStart()
 		_ = signal.Safe(func() {
@@ -443,12 +463,16 @@ func StartPlayAsync(raw, format string, th int) {
 	if raw == "" {
 		return
 	}
+	token := beginPlayback()
 	go func() {
 		src := raw
 		f := strings.ToLower(format)
 		if f != "m3u8" && f != "mpd" {
-			proxied, err := StartStreamProxy(raw, th)
-			if err != nil || proxied == "" {
+			proxied, err := startProxyFor(token, raw, th)
+			if err != nil {
+				if errors.Is(err, errPlaySuperseded) {
+					return // 被更新的播放请求取代，不回投错误
+				}
 				_ = signal.Safe(func() {
 					playing(false)
 					videoErr("缓冲代理建立失败：" + errText(err) + "。请检查网络或换一个片源")
@@ -456,6 +480,9 @@ func StartPlayAsync(raw, format string, th int) {
 				return
 			}
 			src = proxied
+		}
+		if !playSessionValid(token) {
+			return // 旧请求迟到：不覆盖新请求的 videoSrc
 		}
 		markPlayStart()
 		_ = signal.Safe(func() {
@@ -474,8 +501,8 @@ func SelectEpisodeAsync(ep sniffer.Episode, idx int) {
 		RecordDemoSelectEpisode(idx)
 		return
 	}
-	CloseStreamProxy() // 切集：释放上一集的多段缓冲
-	CancelFetch()      // 切集：取消上一集的全量下载，避免旧任务占带宽/CPU 拖住新集起播
+	beginPlayback()  // 切集：作废在途播放请求并释放上一集的多段缓冲
+	CancelFetch()    // 切集：取消上一集的全量下载，避免旧任务占带宽/CPU 拖住新集起播
 	_ = signal.Safe(func() {
 		currentEp(idx)
 		epTitle(ep.Title)
@@ -537,8 +564,10 @@ func HlsDestFor(raw string) string {
 }
 
 // StartHLSFetch 走 HLS 并发下载 + ffmpeg 合并链路（GX: fetchHLS(...)）。
+// 通过 beginMediaTask 注册到统一取消生命周期（CancelFetch 可中断）。
 func StartHLSFetch(raw, dest string, threads int, cb func(FetchProgress)) {
-	FetchHLS(raw, dest, threads, cb)
+	ctx, _ := beginMediaTask()
+	FetchHLSCtx(ctx, raw, dest, threads, cb)
 }
 
 // DashDestFor 为 MPD URL 生成本地 mp4 落盘路径（复用 HLS 命名逻辑）。
@@ -549,8 +578,10 @@ func DashDestFor(raw string) string {
 }
 
 // StartDASHFetch 走 DASH/MPD 并发下载 + ffmpeg 合并链路。
+// 通过 beginMediaTask 注册到统一取消生命周期（CancelFetch 可中断）。
 func StartDASHFetch(raw, dest string, threads int, cb func(FetchProgress)) {
-	FetchDASH(raw, dest, threads, cb)
+	ctx, _ := beginMediaTask()
+	FetchDASHCtx(ctx, raw, dest, threads, cb)
 }
 
 // PickStr 供 GX 代替三元表达式（GX 不支持 ?:）。
@@ -1183,13 +1214,51 @@ func firstLine(s string) string {
 
 // ---- 本地多段缓冲代理（播放走它，实现边下边播）----
 
-var activeProxy *StreamProxy
+var (
+	proxyMu     sync.Mutex
+	activeProxy *StreamProxy
+	// playSeq 播放请求会话序号：每次新播放请求（点播放/切集/换源）自增。
+	// StartStreamProxy 进入时记下序号、完成时校验——期间来了更新的请求则本次
+	// 代理作废关闭、不注册不回投。修复旧实现里 A/B 两个并发请求互相覆盖
+	// activeProxy、旧请求把新请求的 videoSrc 打回去的竞态。
+	playSeq atomic.Int64
+
+	// errPlaySuperseded 表示本次播放请求已被更新的请求取代（不是真错误，
+	// 调用方不得回投 videoErr——那会覆盖新请求的状态）。
+	errPlaySuperseded = errors.New("播放请求已被更新的请求取代")
+)
+
+// beginPlayback 开始一次新的播放会话：作废所有在途旧播放请求并关闭当前代理，
+// 返回本次请求的会话令牌。所有播放入口（StartPlayAsync/StartEpisodePlayback）
+// 在派发后台任务前调用。
+func beginPlayback() int64 {
+	seq := playSeq.Add(1)
+	CloseStreamProxy()
+	return seq
+}
+
+// playSessionValid 报告令牌 token 是否仍是最新播放请求。
+func playSessionValid(token int64) bool { return playSeq.Load() == token }
 
 // StartStreamProxy 为直链建立本地多段缓冲代理，返回给 <video src> 的 URL。
 // 只对单文件直链（mp4/webm/mov）有意义；m3u8 是分片清单，走 HLS 合并链路。
 // 建立失败返回空串，由调用方回退远端直连，保证不因缓冲能力缺失而播不了。
+// 直接调用（无 beginPlayback 会话）时以「进入时的序号」为令牌：期间若有新播放
+// 请求，本次代理在完成时自动作废。
 func StartStreamProxy(raw string, threads int) (string, error) {
-	CloseStreamProxy()
+	return startProxyFor(playSeq.Load(), raw, threads)
+}
+
+// startProxyFor 为带会话令牌的播放请求建立缓冲代理（见 beginPlayback）。
+func startProxyFor(token int64, raw string, threads int) (string, error) {
+	proxyMu.Lock()
+	if px := activeProxy; px != nil {
+		activeProxy = nil
+		proxyMu.Unlock()
+		px.Close()
+	} else {
+		proxyMu.Unlock()
+	}
 	if raw == "" {
 		return "", fmt.Errorf("片源地址为空")
 	}
@@ -1198,7 +1267,7 @@ func StartStreamProxy(raw string, threads int) (string, error) {
 		// 起播加速：开头 2 块用 128KB（实测首块 1MB 需 2.4s、64KB 仅 1.6s），
 		// 让播放器更早拿到首帧数据；后续块恢复 1MB 保证吞吐。
 		WithHeadChunkSize(128<<10, 2),
-		WithHeader(sniffer.GlobalHeaders()))
+		WithHeader(sniffer.ScopedHeadersFor(raw, sniffer.GlobalHeaders())))
 	if err != nil {
 		return "", err
 	}
@@ -1217,12 +1286,21 @@ func StartStreamProxy(raw string, threads int) (string, error) {
 		buf.Close()
 		return "", err
 	}
+	proxyMu.Lock()
+	if !playSessionValid(token) {
+		proxyMu.Unlock()
+		px.Close() // 已被更新的播放请求取代：立即释放，不注册
+		return "", errPlaySuperseded
+	}
 	activeProxy = px
+	proxyMu.Unlock()
 	return px.URL(), nil
 }
 
 // CloseStreamProxy 关闭当前代理（切集/换源时调用），释放缓冲与连接。
 func CloseStreamProxy() {
+	proxyMu.Lock()
+	defer proxyMu.Unlock()
 	if activeProxy != nil {
 		activeProxy.Close()
 		activeProxy = nil
@@ -1278,7 +1356,8 @@ func StartFetch(raw, dest string, threads int, cb func(FetchProgress)) {
 		URL:     raw,
 		Dest:    dest,
 		Threads: threads,
-		Header:  sniffer.GlobalHeaders(),
+		// 按目标 URL 过滤凭据：A 站 Cookie/Authorization 不发给下载目标若是第三方 CDN。
+		Header:  sniffer.ScopedHeadersFor(raw, sniffer.GlobalHeaders()),
 		OnProgress: func(p download.Progress) {
 			cb(FetchProgress{
 				Percent:    p.Percent,
@@ -1328,6 +1407,7 @@ func CancelFetch() {
 	if activeTask != nil {
 		activeTask.Cancel()
 	}
+	cancelMediaTask() // HLS/DASH 链路同样接入取消生命周期
 }
 
 func PauseFetch() {

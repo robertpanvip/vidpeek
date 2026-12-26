@@ -185,7 +185,7 @@ func fetchHTML(pageURL string, opts Options) ([]byte, string, error) {
 	}
 	req.Header.Set("User-Agent", ua)
 	req.Header.Set("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
-	for k, v := range MergedHeaders(opts.Header) {
+	for k, v := range ScopedHeadersFor(pageURL, opts.Header) {
 		req.Header.Set(k, v)
 	}
 	resp, err := client.Do(req)

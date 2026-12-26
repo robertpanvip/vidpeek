@@ -134,10 +134,21 @@ func WithHeadChunkSize(size int64, count int) BufferOption {
 	}
 }
 
+// WithLookahead(n) 设置预取窗口长度。WithKeepBehind(n) 设置回看窗口：播放位置
+// 之前保留 n 个就绪块不淘汰（FFmpeg 常见回读：moov 重读、倍速回跳）。
 func WithLookahead(n int) BufferOption {
 	return func(b *RangeBuffer) {
 		if n > 0 {
 			b.lookahead = n
+		}
+	}
+}
+
+// WithKeepBehind 设置回看窗口（播放位置之前保留的就绪块数，默认 8）。
+func WithKeepBehind(n int) BufferOption {
+	return func(b *RangeBuffer) {
+		if n >= 0 {
+			b.keepBehind = n
 		}
 	}
 }
@@ -177,7 +188,15 @@ type RangeBuffer struct {
 	playCursor int                        // 当前播放指针所在块（-1 表示未知）
 	workers    int                        // 下载 worker 数量（判断是否有空闲 worker）
 
-	buffered int64 // 已下载字节累计
+	buffered int64 // 已下载字节累计（含已被淘汰的部分，用于吞吐统计）
+
+	// 内存回收：只有 [playCursor-keepBehind, playCursor+lookahead+keepBehind]
+	// 窗口内的就绪块保留在内存，窗口外的 chunkReady 块淘汰（data 置空、回到
+	// pending），seek 回退时由 markUrgent/ensureWindow 重新下载。4GB 长视频
+	// 播放 1 小时的常驻内存上限 ≈ (lookahead+2*keepBehind)*chunkSize，与总时长无关。
+	memCached int64 // 当前常驻内存中的缓存字节数（淘汰后减少）
+	evicted   int64 // 累计淘汰块数（测试与观测用）
+	keepBehind int
 
 	// 无 Range 降级：单连接顺序流式缓冲。
 	seqBuf     *bytes.Buffer
@@ -194,6 +213,7 @@ func NewRangeBuffer(rawURL string, threads int, opts ...BufferOption) (*RangeBuf
 		url:        rawURL,
 		chunkSize:  1 << 20, // 默认 1MB/段
 		lookahead:  6,
+		keepBehind: 8,
 		seqBuf:     &bytes.Buffer{},
 		loading:    make(map[int]context.CancelFunc),
 		playCursor: -1,
@@ -292,6 +312,61 @@ func contentRangeTotal(cr string) int64 {
 	}
 	n, _ := strconv.ParseInt(strings.TrimSpace(cr[i+1:]), 10, 64)
 	return n
+}
+
+// evictFar 淘汰回看窗口之外的就绪块内存（调用方持锁）。
+// 淘汰 = data 置空、回到 pending：seek 回退时 markUrgent/ensureWindow 会重新调度
+// 下载。被淘汰的块绝不可能是 loading（状态判定保证），正在被读者拷贝的 data 有
+// 局部引用兜底（GC 安全）。无 Range 降级流无法按偏移重取，不淘汰（顺序流天然只
+// 增不减是已知限制，见 readAtSeq）。
+func (b *RangeBuffer) evictFar(playIdx int) {
+	if b.noRange || len(b.chunks) == 0 {
+		return
+	}
+	lo := playIdx - b.keepBehind
+	if lo < 0 {
+		lo = 0
+	}
+	hi := playIdx + b.lookahead + b.keepBehind
+	if hi > len(b.chunks)-1 {
+		hi = len(b.chunks) - 1
+	}
+	freed := int64(0)
+	count := int64(0)
+	for i := range b.chunks {
+		if i >= lo && i <= hi {
+			continue
+		}
+		c := &b.chunks[i]
+		if c.state != chunkReady {
+			continue
+		}
+		freed += int64(len(c.data))
+		count++
+		c.data = nil
+		c.state = chunkPending
+		c.scheduled = false
+		c.urgent = false
+	}
+	if freed > 0 {
+		b.memCached -= freed
+		b.evicted += count
+		b.cond.Broadcast() // 等待这些块的读者会被唤醒并走重新下载路径
+	}
+}
+
+// MemCached 返回当前常驻内存的缓存字节数（已扣除淘汰）。
+func (b *RangeBuffer) MemCached() int64 {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.memCached
+}
+
+// EvictedChunks 返回累计淘汰的块数（测试观测用）。
+func (b *RangeBuffer) EvictedChunks() int64 {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.evicted
 }
 
 // ensureWindow 调度 [center, center+lookahead] 内所有未调度块为"预取"（调用方持锁）。
@@ -471,6 +546,7 @@ func (b *RangeBuffer) worker() {
 			cc.err = err
 		} else {
 			b.buffered += int64(len(data))
+			b.memCached += int64(len(data))
 			cc.state = chunkReady
 			cc.data = data
 			cc.err = nil
@@ -591,6 +667,7 @@ func (b *RangeBuffer) ReadAt(p []byte, off int64) (int, error) {
 	b.playCursor = first
 	b.markUrgent(first)
 	b.ensureWindow(first)
+	b.evictFar(first) // 内存回收：淘汰远离播放位置的就绪块
 	b.mu.Unlock()
 
 	n := 0

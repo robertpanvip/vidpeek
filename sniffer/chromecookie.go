@@ -155,7 +155,9 @@ func SyncChromeCookies(rawURL string) (ChromeCookieResult, error) {
 	if len(pairs) > 0 {
 		res.Header = strings.Join(pairs, "; ")
 		res.Count = len(pairs)
-		SetCookie(res.Header) // 贯通 sniffer / 下载 / 缓冲 / HLS/DASH
+		// 贯通 sniffer / 下载 / 缓冲 / HLS/DASH，并记录归属域：
+		// Cookie 只回发给同站请求，不泄漏给清单里的第三方 CDN（ScopedHeadersFor）。
+		SetCookieFor(res.Domain, res.Header)
 	} else {
 		res.Warnings = append(res.Warnings, "本机 Chrome 中没有该站点的可用 Cookie（或全部无法解密）")
 	}
