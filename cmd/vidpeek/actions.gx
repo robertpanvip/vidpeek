@@ -5,6 +5,7 @@ import (
     scene "github.com/robertpanvip/gox-core/runtime/scene"
     Signal "github.com/robertpanvip/gox-core/runtime/signal"
     "strings"
+    "time"
     "github.com/robertpanvip/vidpeek/sniffer"
 )
 
@@ -107,6 +108,9 @@ func applyFetch(p FetchProgress, dest string) {
     dlSpeed = p.speed
     dlBytes = p.loadedText
     dlState = "running"
+    // 快取仍在推进：刷新起播看门狗的活跃时刻（bridge.gx checkPlayWatchdog
+    // 据此区分「慢」与「卡死」，慢 CDN 数据流动时不得误报播放失败）。
+    gLastFetchProgressNano.Store(time.Now().UnixNano())
 }
 
 func doCache() {

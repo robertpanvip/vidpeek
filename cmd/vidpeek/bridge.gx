@@ -1569,10 +1569,17 @@ func markPlayStart() {
 	gPlayWatchdogFired.Store(false)
 }
 
-// 起播看门狗：videoSrc 回投后，若 15s 内后端既没出帧（duration 仍 0）也没有
+// 起播看门狗：videoSrc 回投后，若超时内后端既没出帧（duration 仍 0）也没有
 // 明确的 error 事件，判定为卡死，回投超时提示。避免 ffmpeg 静默挂起时黑屏无反馈。
 // 由 startVideoProgressLoop 每 200ms 调用。
-const playWatchdogMs = 15000
+// 真实站点实测：慢 CDN（单线程 ~140KB/s）HLS 首帧要 20~40s，15s 阈值整类
+// 误报「播放失败」（第 1 集看门狗触发后 5s 视频才出来）。提到 45s，且下载
+// 进度仍在推进（gLastFetchProgressNano 10s 内有更新）时不判死——数据在流动
+// 就不是卡死，只是慢。
+var playWatchdogMs = 45 * time.Second
+
+// gLastFetchProgressNano 最近一次快取进度更新时刻；applyFetch 每次回调刷新。
+var gLastFetchProgressNano atomic.Int64
 
 func checkPlayWatchdog(hasVideo bool, duration float64) {
 	if !hasVideo {
@@ -1588,7 +1595,12 @@ func checkPlayWatchdog(hasVideo bool, duration float64) {
 	if gPlayWatchdogFired.Load() || duration > 0 {
 		return // 已报警或已出帧
 	}
-	if time.Since(time.Unix(0, start)) < playWatchdogMs*time.Millisecond {
+	if time.Since(time.Unix(0, start)) < playWatchdogMs {
+		return
+	}
+	// 快取进度仍在推进（10s 内有更新）：数据在流动，不算卡死，等它出帧。
+	if last := gLastFetchProgressNano.Load(); last > 0 &&
+		time.Since(time.Unix(0, last)) < 10*time.Second {
 		return
 	}
 	if !gPlayWatchdogFired.CompareAndSwap(false, true) {
