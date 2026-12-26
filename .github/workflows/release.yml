@@ -32,12 +32,14 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: robertpanvip/gox-core
+          ref: v0.6.19
           path: gox-core
 
       - name: Checkout gox-backend
         uses: actions/checkout@v4
         with:
           repository: gox-projects/gox-backend
+          ref: rust-v0.6.5
           path: gox-backend
 
       - name: Setup Go
