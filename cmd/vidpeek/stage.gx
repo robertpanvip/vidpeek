@@ -34,9 +34,9 @@ pub func Stage(props scene.Props) *scene.Instance {
                         </div>
                     </div>
                 }
+                // 播放中缓冲胶囊：playing 但进度停滞（拖 seek 后解码重建、预取跟不上）
+                // 时中央紧凑提示，画面恢复前进即消失。只占中部小片区域，不挡贴底控制条。
                 if buffering && playing && videoErr == "" {
-                    // 播放中缓冲胶囊：playing 但进度停滞（拖 seek 后解码重建、预取跟不上）
-                    // 时中央紧凑提示，画面恢复前进即消失。只占中部小片区域，不挡贴底控制条。
                     <div position="absolute" top="0" right="0" bottom="0" left="0" flex-direction="column" align-items="center" justify-content="center">
                         <div bg="#0b0b0dd0" border={cGlassEdge} border-width="1" border-radius="999" padding="10 18" flex-direction="row" align-items="center" gap="10" box-shadow="0 8px 26px 2px rgba(0,0,0,0.35)">
                             <SpinnerRing />
