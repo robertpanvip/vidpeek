@@ -121,6 +121,16 @@ jobs:
           assert sub == 3, f'PE subsystem={sub} (expected 3/WINDOWS_GUI)'
           assert rsrc, 'missing .rsrc section (icon not embedded)'
           print(f'OK: subsystem=WINDOWS_GUI, icon embedded, size={len(d)}')
+          # 捆绑的 ffmpeg.exe 必须完全静态（只依赖系统 DLL）。MinGW 动态链接
+          # libwinpthread-1.dll 时，纯净 Windows / Wine 下 ffmpeg 起不来 →
+          # 播放黑屏 + 看门狗「播放失败」（v0.3.1 打包缺陷，Wine 实测抓到）。
+          f = open('dist/ffmpeg.exe', 'rb').read()
+          import re
+          imports = set(re.findall(rb'([A-Za-z0-9_\-.]+)\.dll', f, re.I))
+          for bad in (b'libwinpthread', b'libgcc', b'libstdc++'):
+              hit = [i for i in imports if i.lower().startswith(bad)]
+              assert not hit, f'ffmpeg.exe 动态依赖 {hit}——build_ffmpeg.sh 缺 -static'
+          print(f'OK: ffmpeg.exe imports are system-only ({len(imports)} names)')
           PY
 
       - name: Package

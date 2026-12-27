@@ -57,6 +57,10 @@ if [ "$TARGET" = "windows" ]; then
   # mingw 默认无 openssl，但 Windows 自带 SChannel——用它支持 https/tls，零额外库。
   # （本地代理回退到 https 直链时 ffmpeg 需要直连 https，不能没有 tls。）
   EXTRA_CFG+=(--enable-schannel)
+  # 完全静态链接：必须显式 -static，否则 MinGW 的 libwinpthread-1.dll 走动态
+  # 依赖——用户机器（及 Wine 实测）没有该 DLL 时 ffmpeg.exe 直接起不来，
+  # 表现为播放黑屏 + 看门狗「播放失败」（v0.3.1 打包缺陷，Wine 实测抓到）。
+  EXTRA_CFG+=(--extra-ldflags="-static")
   PROTOCOLS="file,pipe,data,http,https,tcp,tls,crypto,concat"
   BIN="ffmpeg.exe"
 else
